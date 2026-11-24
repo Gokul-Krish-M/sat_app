@@ -58,6 +58,7 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
   bool _busy = false;
   bool _capturing = false;
   bool _timedOut = false;
+  bool _loggedFrameError = false;
   Timer? _timeoutTimer;
   Timer? _animTimer;
   bool _animPhase = false;
@@ -140,8 +141,13 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
           ? image.height
           : image.width;
       _evaluate(faces, uprightWidth.toDouble());
-    } catch (_) {
-      // Skip a bad frame.
+    } catch (e) {
+      // Skip a bad frame, but log the first failure: a detector that always throws
+      // (e.g. broken release build) otherwise looks like "no face found" forever.
+      if (!_loggedFrameError) {
+        _loggedFrameError = true;
+        debugPrint('Face detection failed: $e');
+      }
     } finally {
       _busy = false;
     }
