@@ -16,3 +16,5 @@ numpy==2.5.4
 pillow==13.0.0
 # face_recognition_models still imports pkg_resources, removed in setuptools 81
 setuptools==80.10.2
+# Time-zone database: Windows has none built in (ZoneInfo("Asia/Kolkata") fails without it)
+tzdata==2026.6

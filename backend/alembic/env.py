@@ -22,7 +22,9 @@ from app.core.config import get_settings
 from app.db import Base
 import app.models  # noqa: F401  (register tables)
 
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+# Alembic's config is a ConfigParser: a literal "%" (e.g. "%40" for "@" in a URL-encoded
+# password) must be doubled, or it is read as interpolation syntax and migrations crash.
+config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
 # other values from the config, defined by the needs of env.py,

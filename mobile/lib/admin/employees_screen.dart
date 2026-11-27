@@ -5,6 +5,7 @@ import '../api/models.dart';
 import '../auth/session.dart';
 import '../clock/face_capture_screen.dart';
 import '../widgets/auth_image.dart';
+import 'employee_day_screen.dart';
 
 const _enrollPhotoCount = 3;
 
@@ -169,24 +170,29 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
       leading: Avatar(_api, u.enrolled ? u.photoPath : null),
       title: Text(u.name),
       subtitle: Text(tags.join(' · ')),
-      trailing: !u.active
-          ? null
-          : Row(mainAxisSize: MainAxisSize.min, children: [
-              if (!u.isAdmin)
-                IconButton(
-                  tooltip: u.enrolled ? 'Re-enroll face' : 'Enroll face',
-                  icon: Icon(Icons.face,
-                      color: u.enrolled ? Colors.green : Colors.orange),
-                  onPressed: () => _enroll(u),
-                ),
-              PopupMenuButton<String>(
-                onSelected: (v) => v == 'edit' ? _addOrEdit(u) : _remove(u),
-                itemBuilder: (_) => [
-                  const PopupMenuItem(value: 'edit', child: Text('Edit')),
-                  const PopupMenuItem(value: 'remove', child: Text('Remove (left company)')),
-                ],
-              ),
-            ]),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        // History stays available after removal (payroll records are kept).
+        if (!u.isAdmin)
+          IconButton(
+            tooltip: 'Attendance history',
+            icon: const Icon(Icons.history),
+            onPressed: () => openEmployeeHistory(context, _api, u.id, u.name),
+          ),
+        if (u.active && !u.isAdmin)
+          IconButton(
+            tooltip: u.enrolled ? 'Re-enroll face' : 'Enroll face',
+            icon: Icon(Icons.face, color: u.enrolled ? Colors.green : Colors.orange),
+            onPressed: () => _enroll(u),
+          ),
+        if (u.active)
+          PopupMenuButton<String>(
+            onSelected: (v) => v == 'edit' ? _addOrEdit(u) : _remove(u),
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'edit', child: Text('Edit')),
+              const PopupMenuItem(value: 'remove', child: Text('Remove (left company)')),
+            ],
+          ),
+      ]),
     );
   }
 }
@@ -306,8 +312,8 @@ class _EmployeeDialogState extends State<_EmployeeDialog> {
                     labelText: needsPassword ? 'Password' : 'New password (optional)'),
                 validator: (v) {
                   final s = v ?? '';
-                  if (needsPassword && s.length < 6) return 'At least 6 characters';
-                  if (!needsPassword && s.isNotEmpty && s.length < 6) return 'At least 6 characters';
+                  if (needsPassword && s.length < 8) return 'At least 8 characters';
+                  if (!needsPassword && s.isNotEmpty && s.length < 8) return 'At least 8 characters';
                   return null;
                 },
               ),

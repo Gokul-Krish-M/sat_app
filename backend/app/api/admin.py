@@ -1,12 +1,14 @@
+import hashlib
 from datetime import date
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import device_out, photo_url, user_out
-from app.core.security import Session_, hash_password, require_admin
+from app.api.deps import device_out, history_out, history_range, photo_url, user_out
+from app.core.locks import named_lock
+from app.core.security import Session_, hash_password, require_admin, revoke_tokens
 from app.db import get_db
 from app.face import engine
 from app.models import AttendanceEvent, Device, FaceEncoding, Role, User, utcnow
@@ -18,9 +20,10 @@ from app.schemas import (
     EmployeeCreate,
     EmployeeUpdate,
     EventOut,
+    HistoryOut,
     UserOut,
 )
-from app.services import media
+from app.services import faces, media
 from app.services.employees import ensure_mobile_free, next_emp_code, normalize_mobile
 from app.services.attendance import day_bounds_utc, local_today, summarize_day, to_local
 
@@ -28,6 +31,7 @@ router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(requir
 
 MIN_ENROLL_PHOTOS = 3
 MAX_ENROLL_PHOTOS = 5
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
 
 
 # ---------- employees ----------
@@ -68,8 +72,15 @@ def create_employee(body: EmployeeCreate, db: Session = Depends(get_db)):
 
 
 @router.patch("/employees/{user_id}", response_model=UserOut)
-def update_employee(user_id: int, body: EmployeeUpdate, db: Session = Depends(get_db)):
+def update_employee(
+    user_id: int,
+    body: EmployeeUpdate,
+    sess: Session_ = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     user = _get_user(db, user_id)
+    if body.active is False and user.active:
+        _ensure_not_last_admin(db, sess, user)
     if body.name is not None:
         user.name = body.name.strip()
     if "mobile" in body.model_fields_set:
@@ -82,7 +93,10 @@ def update_employee(user_id: int, body: EmployeeUpdate, db: Session = Depends(ge
         user.has_phone = body.has_phone
     if body.password:
         user.password_hash = hash_password(body.password)
+        revoke_tokens(user)  # a changed password logs out every old session
     if body.active is not None:
+        if not body.active:
+            revoke_tokens(user)
         user.active = body.active
     if user.has_phone and not user.mobile:
         raise HTTPException(
@@ -98,18 +112,22 @@ def update_employee(user_id: int, body: EmployeeUpdate, db: Session = Depends(ge
 
 
 @router.delete("/employees/{user_id}", status_code=204)
-def remove_employee(user_id: int, db: Session = Depends(get_db)):
+def remove_employee(
+    user_id: int, sess: Session_ = Depends(require_admin), db: Session = Depends(get_db)
+):
     """Employee left: deactivate, and delete their face data and photos (privacy).
     Attendance history is kept for payroll records."""
     user = _get_user(db, user_id)
+    _ensure_not_last_admin(db, sess, user)
     user.active = False
+    revoke_tokens(user)
     user.encodings.clear()
     for d in list(user.devices):
         db.delete(d)
     db.commit()
     media.delete_user_files(user.id)
     db.query(AttendanceEvent).filter(AttendanceEvent.user_id == user.id).update(
-        {AttendanceEvent.selfie_path: ""}
+        {AttendanceEvent.selfie_path: "", AttendanceEvent.encoding: None}
     )
     db.commit()
 
@@ -120,32 +138,64 @@ def enroll(
     photos: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ):
-    """Replace the employee's face data with 3-5 new photos."""
+    """Replace the employee's face data with 3-5 new photos.
+
+    Rejected when: a photo is unusable (no face, several faces, too small/dark/bright/
+    blurry), the same photo is sent twice, the photos are not all one person, or the face
+    is already enrolled for another employee (one person = one employee number).
+    """
     user = _get_user(db, user_id)
     if user.role == Role.ADMIN:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Admins are not enrolled")
+    if not user.active:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Employee is not active")
     if not MIN_ENROLL_PHOTOS <= len(photos) <= MAX_ENROLL_PHOTOS:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"Send {MIN_ENROLL_PHOTOS}-{MAX_ENROLL_PHOTOS} photos",
         )
     encoded: list[tuple[bytes, list[float]]] = []
+    seen: dict[str, int] = {}
     for i, p in enumerate(photos, start=1):
-        data = p.file.read()
+        data = p.file.read(MAX_PHOTO_BYTES + 1)
+        if len(data) > MAX_PHOTO_BYTES:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"Photo {i}: too large")
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in seen:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"Photos {seen[digest]} and {i} are the same photo; take separate photos",
+            )
+        seen[digest] = i
         try:
-            encoded.append((data, engine.encode(data)))
+            a = engine.analyze(data)
+            engine.check_quality(a, enroll=True)
         except engine.FaceError as e:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Photo {i}: {e}")
+        encoded.append((data, a.encoding))
+    faces.check_enrollment_consistency([enc for _, enc in encoded])
 
-    for old in list(user.encodings):
-        media.delete_file(old.photo_path)
-    user.encodings.clear()
-    for data, enc in encoded:
-        user.encodings.append(
-            FaceEncoding(encoding=enc, photo_path=media.save("faces", user.id, data))
-        )
-    user.consent_at = utcnow()
-    db.commit()
+    # Duplicate check + save are atomic: two admins enrolling the same face for two
+    # employees at the same moment cannot both pass the check.
+    with named_lock(db, "enroll"):
+        dup = faces.find_duplicate(db, user.id, [enc for _, enc in encoded])
+        if dup:
+            state = "" if dup.user.active else " (inactive)"
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"This face is already registered to {dup.user.emp_code} "
+                f"{dup.user.name}{state}. One person cannot be enrolled twice.",
+            )
+        old_paths = [old.photo_path for old in user.encodings]
+        user.encodings.clear()
+        for data, enc in encoded:
+            user.encodings.append(
+                FaceEncoding(encoding=enc, photo_path=media.save("faces", user.id, data))
+            )
+        user.consent_at = utcnow()
+        db.commit()
+    for path in old_paths:
+        media.delete_file(path)
     db.refresh(user)
     return user_out(user)
 
@@ -200,8 +250,24 @@ def day_summary(day: date | None = None, db: Session = Depends(get_db)):
         present=sum(r.status != "absent" for r in rows),
         absent=sum(r.status == "absent" for r in rows),
         still_in=sum(r.status == "still_in" for r in rows),
+        total_hours=round(sum(r.hours or 0 for r in rows), 2),
+        overtime_hours=round(sum(r.overtime_hours or 0 for r in rows), 2),
         rows=out,
     )
+
+
+@router.get("/attendance/{user_id}/history", response_model=HistoryOut)
+def user_history_admin(
+    user_id: int,
+    from_: date | None = Query(None, alias="from"),
+    to: date | None = Query(None),
+    db: Session = Depends(get_db),
+):
+    """One employee's day-by-day attendance with hours, regular hours and overtime.
+    Default range: this month. Pass ?from=YYYY-MM-DD&to=YYYY-MM-DD (max 366 days)."""
+    user = _get_user(db, user_id)
+    first, last = history_range(from_, to)
+    return history_out(db, user, first, last)
 
 
 @router.get("/attendance/{user_id}/events", response_model=list[EventOut])
@@ -229,6 +295,7 @@ def user_events(user_id: int, day: date | None = None, db: Session = Depends(get
             device_owner_name=e.device_owner_name,
             clocked_by_name=e.clocked_by.name,
             selfie_url=f"/admin/events/{e.id}/selfie" if e.selfie_path else None,
+            reason=e.reason or "",
         )
         for e in events
     ]
@@ -241,6 +308,19 @@ def event_selfie(event_id: int, db: Session = Depends(get_db)):
     if not path:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No selfie")
     return FileResponse(path, media_type="image/jpeg")
+
+
+def _ensure_not_last_admin(db: Session, sess: Session_, user: User) -> None:
+    """Never lock everyone out: an admin cannot remove themselves or the last admin."""
+    if user.role != Role.ADMIN:
+        return
+    if user.id == sess.user.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You cannot deactivate your own account")
+    active_admins = db.scalar(
+        select(func.count(User.id)).where(User.role == Role.ADMIN, User.active.is_(True))
+    )
+    if active_admins <= 1:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Cannot deactivate the last admin")
 
 
 def _get_user(db: Session, user_id: int) -> User:

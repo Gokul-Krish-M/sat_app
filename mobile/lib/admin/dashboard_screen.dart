@@ -9,6 +9,7 @@ import '../api/api_client.dart';
 import '../api/models.dart';
 import '../auth/session.dart';
 import '../widgets/auth_image.dart';
+import '../widgets/day_stats.dart';
 import 'employee_day_screen.dart';
 
 /// Who came today / yesterday / any date, plus CSV download.
@@ -158,37 +159,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _row(DayRow r) {
-    final t = DateFormat.jm();
-    final (color, label) = switch (r.status) {
-      'present' => (Colors.green, 'Present'),
-      'still_in' => (Colors.blue, 'Still in'),
-      _ => (Colors.red, 'Absent'),
-    };
     final subtitle = <String>[
-      if (r.inTime != null) 'IN ${t.format(r.inTime!)}${r.inViaOtherPhone ? ' (via ${r.inDeviceOwner}\'s phone)' : ''}',
-      if (r.outTime != null) 'OUT ${t.format(r.outTime!)}${r.outViaOtherPhone ? ' (via ${r.outDeviceOwner}\'s phone)' : ''}',
+      if (r.inTime != null)
+        'IN ${fmtTime(r.inTime)}${r.inViaOtherPhone ? ' (via ${r.inDeviceOwner}\'s phone)' : ''}'
+            '${r.outTime != null ? '  ·  OUT ${fmtTime(r.outTime)}${r.outViaOtherPhone ? ' (via ${r.outDeviceOwner}\'s phone)' : ''}' : ''}',
+      if (r.hours != null)
+        'Total ${fmtHours(r.hours)} · Regular ${fmtHours(r.regularHours)} · '
+            'OT ${fmtHours(r.overtimeHours)}',
     ];
     return ListTile(
       leading: Avatar(_api, r.photoUrl, size: 44),
-      title: Text(r.name),
-      subtitle: subtitle.isEmpty ? Text(r.empCode) : Text(subtitle.join('\n')),
+      title: Text('${r.name}  ·  ${r.empCode}'),
+      subtitle: subtitle.isEmpty ? null : Text(subtitle.join('\n')),
       isThreeLine: subtitle.length > 1,
       trailing: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Chip(
-            label: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
-            backgroundColor: color,
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-          ),
-          if (r.hours != null) Text('${r.hours!.toStringAsFixed(1)} h'),
+          StatusChip(r.status),
+          if ((r.overtimeHours ?? 0) > 0)
+            Text('+${fmtHours(r.overtimeHours)} OT',
+                style: const TextStyle(color: Colors.deepOrange, fontSize: 12)),
         ],
       ),
       onTap: () => Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => EmployeeDayScreen(api: _api, row: r, day: _day),
+        builder: (_) => EmployeeDayScreen(
+            api: _api, userId: r.userId, name: r.name, day: _day, stats: r.stats),
       )),
+      onLongPress: () => openEmployeeHistory(context, _api, r.userId, r.name),
     );
   }
 }
@@ -213,10 +211,21 @@ class _SummaryBar extends StatelessWidget {
         );
     return Padding(
       padding: const EdgeInsets.all(8),
-      child: Row(children: [
-        tile('Present', summary.present, Colors.green),
-        tile('Absent', summary.absent, Colors.red),
-        tile('Still in', summary.stillIn, Colors.blue),
+      child: Column(children: [
+        Row(children: [
+          tile('Present', summary.present, Colors.green),
+          tile('Absent', summary.absent, Colors.red),
+          tile('Still in', summary.stillIn, Colors.blue),
+        ]),
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            'Hours worked ${fmtHours(summary.totalHours)} · Overtime ${fmtHours(summary.overtimeHours)}'
+            '  —  tap a person for the day, long-press for monthly history',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
       ]),
     );
   }

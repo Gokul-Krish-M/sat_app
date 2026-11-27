@@ -7,18 +7,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
+import 'frame_jpeg.dart';
+
 enum Challenge { blink, smile }
 
 class CaptureResult {
   final List<Uint8List> photos;
   final String liveness; // "blink" / "smile" / "enroll"
-  CaptureResult(this.photos, this.liveness);
+  /// Live camera frames proving the action, in order (blink: open, closed;
+  /// smile: neutral). The server re-checks the action on them.
+  final List<Uint8List> frames;
+  CaptureResult(this.photos, this.liveness, [this.frames = const []]);
 }
 
 /// Front-camera face capture.
 ///
-/// * Clock mode (default): a random blink-or-smile challenge, shown as a big
-///   animated icon. The photo is taken automatically once the action is seen.
+/// * Clock mode (default): the blink-or-smile [action] chosen by the server, shown as
+///   a big animated icon. The photo is taken automatically once the action is seen.
 /// * Enroll mode: the admin taps the shutter [enrollCount] times.
 class FaceCaptureScreen extends StatefulWidget {
   const FaceCaptureScreen({
@@ -26,11 +31,15 @@ class FaceCaptureScreen extends StatefulWidget {
     this.enrollCount = 0,
     this.personName,
     this.personPhoto,
+    this.action,
   });
 
   final int enrollCount;
   final String? personName;
   final Widget? personPhoto;
+
+  /// Server-chosen liveness action (clock mode). Random if not given.
+  final Challenge? action;
 
   bool get enrollMode => enrollCount > 0;
 
@@ -67,6 +76,9 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
   late Challenge _challenge;
   // Blink: open -> closed -> open. Smile: neutral -> smile.
   bool _sawOpen = false, _sawClosed = false, _sawNeutral = false;
+  // Evidence frames: the latest open-eye / neutral frame before the action, and the
+  // closed-eye frame.
+  RawFrame? _beforeFrame, _closedFrame;
 
   final List<Uint8List> _enrollPhotos = [];
 
@@ -81,8 +93,9 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
   }
 
   void _newChallenge() {
-    _challenge = Challenge.values[Random().nextInt(Challenge.values.length)];
+    _challenge = widget.action ?? Challenge.values[Random().nextInt(Challenge.values.length)];
     _sawOpen = _sawClosed = _sawNeutral = false;
+    _beforeFrame = _closedFrame = null;
     _timedOut = false;
     _timeoutTimer?.cancel();
     if (!widget.enrollMode) {
@@ -140,7 +153,7 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
               rotation == InputImageRotation.rotation270deg)
           ? image.height
           : image.width;
-      _evaluate(faces, uprightWidth.toDouble());
+      _evaluate(faces, uprightWidth.toDouble(), image);
     } catch (e) {
       // Skip a bad frame, but log the first failure: a detector that always throws
       // (e.g. broken release build) otherwise looks like "no face found" forever.
@@ -176,7 +189,10 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
     );
   }
 
-  void _evaluate(List<Face> faces, double frameWidth) {
+  RawFrame? _keep(CameraImage image) =>
+      RawFrame.copy(image, _cam!.description.sensorOrientation);
+
+  void _evaluate(List<Face> faces, double frameWidth, CameraImage image) {
     _FaceState state;
     Face? face;
     if (faces.isEmpty) {
@@ -201,18 +217,27 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
         final open = l > 0.7 && r > 0.7;
         final closed = l < 0.25 && r < 0.25;
         if (!_sawOpen) {
-          if (open) _sawOpen = true;
+          if (open) {
+            _sawOpen = true;
+            _beforeFrame = _keep(image);
+          }
         } else if (!_sawClosed) {
-          if (closed) setState(() => _sawClosed = true);
+          if (open) {
+            _beforeFrame = _keep(image); // keep the open frame closest to the blink
+          } else if (closed) {
+            _closedFrame = _keep(image);
+            setState(() => _sawClosed = true);
+          }
         } else if (open) {
           _capture(); // eyes re-opened: take the photo with eyes open
         }
       case Challenge.smile:
         final s = face.smilingProbability;
         if (s == null) return;
-        if (!_sawNeutral) {
-          if (s < 0.3) _sawNeutral = true;
-        } else if (s > 0.8) {
+        if (s < 0.3) {
+          _sawNeutral = true;
+          _beforeFrame = _keep(image); // latest neutral frame before the smile
+        } else if (_sawNeutral && s > 0.8) {
           _capture();
         }
     }
@@ -233,7 +258,13 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
       if (!mounted) return;
 
       if (!widget.enrollMode) {
-        Navigator.of(context).pop(CaptureResult([bytes], _challenge.name));
+        final evidence = [_beforeFrame, if (_challenge == Challenge.blink) _closedFrame];
+        final frames = <Uint8List>[
+          for (final f in evidence)
+            if (f != null) await f.toJpeg(),
+        ];
+        if (!mounted) return;
+        Navigator.of(context).pop(CaptureResult([bytes], _challenge.name, frames));
         return;
       }
       _enrollPhotos.add(bytes);

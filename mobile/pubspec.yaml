@@ -43,6 +43,7 @@ dependencies:
   intl: ^0.20.3
   geolocator: ^14.1.2
   uuid: ^4.6.0
+  image: ^4.13.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

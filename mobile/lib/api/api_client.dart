@@ -100,15 +100,23 @@ class ApiClient {
 
   // ---------- attendance ----------
 
+  /// Step 1 of clocking in: the server picks the blink/smile action.
+  Future<LivenessChallenge> challenge({int? forUserId}) async =>
+      LivenessChallenge.fromJson(await _json('POST', '/attendance/challenge', {
+        'for_user_id': ?forUserId,
+      }));
+
+  /// Step 2: final photo plus the live frames that show the action.
   Future<ClockResult> clock({
+    required String challengeId,
     required Uint8List image,
-    required String liveness,
+    required List<Uint8List> frames,
     int? forUserId,
     double? lat,
     double? lng,
     double? accuracyM,
   }) async {
-    final fields = <String, String>{'liveness': liveness};
+    final fields = <String, String>{'challenge_id': challengeId};
     if (forUserId != null) fields['for_user_id'] = '$forUserId';
     if (lat != null && lng != null) {
       fields['lat'] = '$lat';
@@ -116,9 +124,21 @@ class ApiClient {
       if (accuracyM != null) fields['accuracy_m'] = '$accuracyM';
     }
     return ClockResult.fromJson(await _multipart('/attendance/clock', fields, {
-      'image': [image]
+      'image': [image],
+      'frames': frames,
     }));
   }
+
+  /// My own attendance history (the server only ever returns the caller's data).
+  Future<AttendanceHistory> myHistory(DateTime from, DateTime to) async =>
+      AttendanceHistory.fromJson(await _get(
+          '/attendance/me/history', {'from': _ymd.format(from), 'to': _ymd.format(to)}));
+
+  /// My own IN/OUT events on one day.
+  Future<List<AttendanceEvent>> myDay(DateTime day) async =>
+      (await _get('/attendance/me/day', {'day': _ymd.format(day)}) as List)
+          .map((e) => AttendanceEvent.fromJson(e))
+          .toList();
 
   Future<List<AttendanceEvent>> myToday() async =>
       (await _get('/attendance/me/today') as List).map((e) => AttendanceEvent.fromJson(e)).toList();
@@ -180,6 +200,11 @@ class ApiClient {
       (await _get('/admin/attendance/$userId/events', {'day': _ymd.format(day)}) as List)
           .map((e) => AttendanceEvent.fromJson(e))
           .toList();
+
+  /// Admin: one employee's day-by-day history.
+  Future<AttendanceHistory> userHistory(int userId, DateTime from, DateTime to) async =>
+      AttendanceHistory.fromJson(await _get('/admin/attendance/$userId/history',
+          {'from': _ymd.format(from), 'to': _ymd.format(to)}));
 
   /// Returns (filename, bytes) of the CSV report.
   Future<(String, Uint8List)> attendanceCsv(DateTime from, DateTime to) async {

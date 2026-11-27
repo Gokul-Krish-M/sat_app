@@ -1,27 +1,51 @@
-from datetime import timedelta
+import hashlib
+import secrets
+from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from sqlalchemy import select
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.api.deps import user_out
+from app.api.deps import history_out, history_range, user_out
 from app.core.config import get_settings
+from app.core.locks import named_lock
 from app.core.security import Session_, current_session
 from app.db import get_db
-from app.face import engine
-from app.models import AttendanceEvent, EventStatus, Role, User, utcnow
-from app.schemas import ClockResult, EventOut, UserOut
-from app.services import media
-from app.services.attendance import (
-    accepted_events,
-    local_today,
-    next_event_type,
-    to_local,
+from app.face import engine, liveness
+from app.models import (
+    AttendanceEvent,
+    EventStatus,
+    LivenessChallenge,
+    RejectReason,
+    Role,
+    User,
+    utcnow,
 )
+from app.schemas import ChallengeIn, ChallengeOut, ClockResult, EventOut, HistoryOut, UserOut
+from app.services import faces, media
+from app.services.attendance import accepted_events, local_today, next_event_type, to_local
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_FRAMES = max(liveness.FRAMES_REQUIRED.values())
+
+_REJECT_MESSAGES = {
+    RejectReason.NO_MATCH: "Face did not match",
+    RejectReason.AMBIGUOUS: "Face did not match",
+    RejectReason.LIVENESS: "Liveness check failed. Please follow the on-screen action.",
+    RejectReason.REPLAY: "Photo rejected. Use the live camera.",
+}
 
 
 @router.get("/shared/staff", response_model=list[UserOut])
@@ -37,58 +61,150 @@ def shared_staff(sess: Session_ = Depends(current_session), db: Session = Depend
     return [user_out(u) for u in users]
 
 
+@router.post("/challenge", response_model=ChallengeOut)
+def challenge(
+    body: ChallengeIn = Body(default_factory=ChallengeIn),
+    sess: Session_ = Depends(current_session),
+    db: Session = Depends(get_db),
+) -> ChallengeOut:
+    """Step 1 of clocking in: the server picks the live action (blink or smile)."""
+    s = get_settings()
+    target = _resolve_target(db, sess, body.for_user_id)
+    if not target.encodings:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} has no face enrolled yet")
+    _check_lockout(db, sess, target)
+    since = utcnow() - timedelta(minutes=s.challenge_window_minutes)
+    issued = db.scalar(
+        select(func.count(LivenessChallenge.id)).where(
+            LivenessChallenge.issued_to_id == sess.user.id, LivenessChallenge.created_at >= since
+        )
+    )
+    if issued >= s.challenge_limit:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts. Please wait a few minutes."
+        )
+    action = liveness.pick_action()
+    now = utcnow()
+    ch = LivenessChallenge(
+        id=secrets.token_urlsafe(32),
+        user_id=target.id,
+        issued_to_id=sess.user.id,
+        device_pk=sess.device.id,
+        action=action,
+        created_at=now,
+        expires_at=now + timedelta(seconds=s.liveness_challenge_seconds),
+    )
+    db.add(ch)
+    db.commit()
+    return ChallengeOut(
+        challenge_id=ch.id,
+        action=action,
+        frames_required=liveness.FRAMES_REQUIRED[action],
+        expires_at=to_local(ch.expires_at),
+    )
+
+
 @router.post("/clock", response_model=ClockResult)
 def clock(
     image: UploadFile = File(...),
+    frames: list[UploadFile] = File(default_factory=list),
+    challenge_id: str = Form(..., max_length=64),
     for_user_id: int | None = Form(None),
-    liveness: str = Form(""),
     lat: float | None = Form(None),
     lng: float | None = Form(None),
     accuracy_m: float | None = Form(None),
     sess: Session_ = Depends(current_session),
     db: Session = Depends(get_db),
 ) -> ClockResult:
+    """Step 2: final photo + live frames of the challenge action."""
+    s = get_settings()
     target = _resolve_target(db, sess, for_user_id)
     known = [e.encoding for e in target.encodings]
     if not known:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} has no face enrolled yet")
+    if len(frames) > MAX_FRAMES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Too many frames")
 
-    data = image.file.read(MAX_IMAGE_BYTES + 1)
-    if len(data) > MAX_IMAGE_BYTES:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Image too large")
-
-    s = get_settings()
-    last = accepted_events(db, target.id, local_today())
-    if last and utcnow() - last[-1].ts < timedelta(seconds=s.clock_cooldown_seconds):
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Already recorded just now")
+    data = _read_limited(image)
+    frame_data = [_read_limited(f) for f in frames]
+    _check_lockout(db, sess, target)
+    ch = _consume_challenge(db, sess, target, challenge_id)
 
     try:
-        candidate = engine.encode(data)
+        final = engine.analyze(data)
+        engine.check_quality(final, enroll=False)
     except engine.FaceError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
+    if len(frame_data) != liveness.FRAMES_REQUIRED[liveness.Action(ch.action)]:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Live camera frames are missing. Update the app."
+        )
+    sha = hashlib.sha256(data).hexdigest()
+    hashes = {sha} | {hashlib.sha256(f).hexdigest() for f in frame_data}
+    if len(hashes) != 1 + len(frame_data):
+        reason: RejectReason | None = RejectReason.LIVENESS  # same picture sent as every frame
+        frame_analyses = []
+    else:
+        reason = None
+        try:
+            frame_analyses = [engine.analyze(f, any_orientation=True) for f in frame_data]
+        except engine.FaceError as e:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, f"Live frame unusable: {e}. Try again."
+            )
 
-    distance = engine.best_distance(known, candidate)
-    accepted = distance <= s.face_tolerance
-    event = AttendanceEvent(
-        user_id=target.id,
-        clocked_by_id=sess.user.id,
-        device_pk=sess.device.id,
-        device_owner_name=sess.device.owner.name,
-        type=next_event_type(db, target.id),
-        status=EventStatus.ACCEPTED if accepted else EventStatus.REJECTED,
-        distance=round(distance, 4),
-        liveness=liveness[:16],
-        selfie_path=media.save("selfies", target.id, data),
-        lat=lat,
-        lng=lng,
-        accuracy_m=accuracy_m,
-    )
-    db.add(event)
-    db.commit()
+    distance = engine.best_distance(known, final.encoding)
+    if reason is None and faces.is_replay(db, target, final.encoding, sha):
+        reason = RejectReason.REPLAY
+    if reason is None and distance > s.face_tolerance:
+        reason = RejectReason.NO_MATCH
+    if reason is None and liveness.verify(ch.action, frame_analyses, final) is not None:
+        reason = RejectReason.LIVENESS
+    if reason is None:
+        other = faces.closest_other_distance(db, target.id, final.encoding)
+        if other < distance + s.face_ambiguity_margin:
+            reason = RejectReason.AMBIGUOUS
 
-    if not accepted:
+    selfie = media.save_selfie(target.id, data)
+    # Cooldown, IN/OUT alternation and insert must be one atomic step per employee, or
+    # simultaneous requests all pass the cooldown check and record several INs.
+    with named_lock(db, f"clock:{target.id}"):
+        if reason is None:
+            last = db.scalar(
+                select(AttendanceEvent.ts)
+                .where(
+                    AttendanceEvent.user_id == target.id,
+                    AttendanceEvent.status == EventStatus.ACCEPTED,
+                )
+                .order_by(AttendanceEvent.ts.desc())
+                .limit(1)
+            )
+            if last and utcnow() - last < timedelta(seconds=s.clock_cooldown_seconds):
+                media.delete_file(selfie)
+                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Already recorded just now")
+        event = AttendanceEvent(
+            user_id=target.id,
+            clocked_by_id=sess.user.id,
+            device_pk=sess.device.id,
+            device_owner_name=sess.device.owner.name,
+            type=next_event_type(db, target.id),
+            status=EventStatus.ACCEPTED if reason is None else EventStatus.REJECTED,
+            reason=reason or "",
+            distance=round(distance, 4),
+            liveness=ch.action,
+            selfie_path=selfie,
+            encoding=final.encoding,
+            image_sha256=sha,
+            lat=lat,
+            lng=lng,
+            accuracy_m=accuracy_m,
+        )
+        db.add(event)
+        db.commit()
+
+    if reason is not None:
         return ClockResult(
-            accepted=False, employee_name=target.name, message="Face did not match"
+            accepted=False, employee_name=target.name, message=_REJECT_MESSAGES[reason]
         )
     return ClockResult(
         accepted=True,
@@ -99,8 +215,39 @@ def clock(
     )
 
 
+# The /me endpoints take no user id at all: they always read the logged-in user's own
+# records, so an employee cannot ask for anyone else's attendance.
+
+
 @router.get("/me/today", response_model=list[EventOut])
 def my_today(sess: Session_ = Depends(current_session), db: Session = Depends(get_db)):
+    return _own_events(db, sess, local_today())
+
+
+@router.get("/me/day", response_model=list[EventOut])
+def my_day(
+    day: date = Query(...),
+    sess: Session_ = Depends(current_session),
+    db: Session = Depends(get_db),
+):
+    """My accepted IN/OUT events on one day."""
+    return _own_events(db, sess, day)
+
+
+@router.get("/me/history", response_model=HistoryOut)
+def my_history(
+    from_: date | None = Query(None, alias="from"),
+    to: date | None = Query(None),
+    sess: Session_ = Depends(current_session),
+    db: Session = Depends(get_db),
+):
+    """My day-by-day attendance: IN/OUT times, hours, regular hours, overtime, status.
+    Default range: this month. Pass ?from=YYYY-MM-DD&to=YYYY-MM-DD (max 366 days)."""
+    first, last = history_range(from_, to)
+    return history_out(db, sess.user, first, last)
+
+
+def _own_events(db: Session, sess: Session_, day: date) -> list[EventOut]:
     return [
         EventOut(
             id=e.id,
@@ -113,8 +260,66 @@ def my_today(sess: Session_ = Depends(current_session), db: Session = Depends(ge
             clocked_by_name=e.clocked_by.name,
             selfie_url=None,
         )
-        for e in accepted_events(db, sess.user.id, local_today())
+        for e in accepted_events(db, sess.user.id, day)
     ]
+
+
+def _read_limited(f: UploadFile) -> bytes:
+    data = f.file.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Image too large")
+    return data
+
+
+def _check_lockout(db: Session, sess: Session_, target: User) -> None:
+    """Too many rejected face attempts -> pause. Stops guessing with many photos, and a
+    shared-phone owner cycling through staff."""
+    s = get_settings()
+    since = utcnow() - timedelta(minutes=s.face_fail_window_minutes)
+    rejected = select(func.count(AttendanceEvent.id)).where(
+        AttendanceEvent.status == EventStatus.REJECTED, AttendanceEvent.ts >= since
+    )
+    if db.scalar(rejected.where(AttendanceEvent.user_id == target.id)) >= s.face_fail_limit or (
+        db.scalar(rejected.where(AttendanceEvent.clocked_by_id == sess.user.id))
+        >= s.clocker_fail_limit
+    ):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Too many failed attempts. Try again in {s.face_fail_window_minutes} minutes "
+            "or ask the admin.",
+        )
+
+
+def _consume_challenge(
+    db: Session, sess: Session_, target: User, challenge_id: str
+) -> LivenessChallenge:
+    """Mark the challenge used, atomically: a challenge works exactly once, even when the
+    same request is sent several times at the same moment."""
+    expired = HTTPException(
+        status.HTTP_409_CONFLICT, "Liveness check expired or already used. Please try again."
+    )
+    ch = db.get(LivenessChallenge, challenge_id)
+    if (
+        not ch
+        or ch.issued_to_id != sess.user.id
+        or ch.device_pk != sess.device.id
+        or ch.user_id != target.id
+    ):
+        raise expired
+    now = utcnow()
+    res = db.execute(
+        update(LivenessChallenge)
+        .where(
+            LivenessChallenge.id == challenge_id,
+            LivenessChallenge.used_at.is_(None),
+            LivenessChallenge.expires_at > now,
+        )
+        .values(used_at=now)
+    )
+    db.commit()
+    if res.rowcount != 1:
+        raise expired
+    return ch
 
 
 def _resolve_target(db: Session, sess: Session_, for_user_id: int | None) -> User:
@@ -127,7 +332,7 @@ def _resolve_target(db: Session, sess: Session_, for_user_id: int | None) -> Use
     target = db.get(User, for_user_id)
     if not target or not target.active:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Employee not found")
-    if target.has_phone:
+    if target.has_phone or target.role != Role.EMPLOYEE:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, f"{target.name} must clock in on their own phone"
         )

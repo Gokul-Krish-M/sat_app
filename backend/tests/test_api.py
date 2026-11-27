@@ -2,12 +2,7 @@ from datetime import timedelta
 
 from app.db import SessionLocal
 from app.models import AttendanceEvent
-from tests.conftest import face, login, make_employee
-
-
-def clock(client, headers, name, **form):
-    return client.post("/attendance/clock", files={"image": face(name)},
-                       data={"liveness": "blink", **form}, headers=headers)
+from tests.conftest import clock, face, get_challenge, login, make_employee, send_clock
 
 
 def age_events(seconds=120):
@@ -23,7 +18,7 @@ def age_events(seconds=120):
 
 def test_employee_cannot_use_admin_endpoints(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
-    emp, _ = login(client, "9000000001", "secret1", "asha-phone")
+    emp, _ = login(client, "9000000001", "secret12", "asha-phone")
     assert client.get("/admin/employees", headers=emp).status_code == 403
     assert client.post("/admin/employees/1/enroll", headers=emp,
                        files=[("photos", face("x"))] * 3).status_code == 403
@@ -34,30 +29,31 @@ def test_employee_cannot_use_admin_endpoints(client, admin):
 def test_phone_bound_to_one_employee(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
     make_employee(client, admin, "9000000002", "Bala")
-    login(client, "9000000001", "secret1", "asha-phone")
+    login(client, "9000000001", "secret12", "asha-phone")
     # Another employee can't use Asha's phone
-    r = client.post("/auth/login", json={"mobile": "9000000002", "password": "secret1",
+    r = client.post("/auth/login", json={"mobile": "9000000002", "password": "secret12",
                                          "device_id": "asha-phone"})
-    assert r.status_code == 403 and "Asha" in r.json()["detail"]
+    assert r.status_code == 403 and "another employee" in r.json()["detail"]
+    assert "Asha" not in r.json()["detail"]
     # Asha can't register a second phone
-    r = client.post("/auth/login", json={"mobile": "9000000001", "password": "secret1",
+    r = client.post("/auth/login", json={"mobile": "9000000001", "password": "secret12",
                                          "device_id": "asha-phone-2"})
     assert r.status_code == 403
 
 
 def test_device_reset_invalidates_token_and_allows_new_phone(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
-    emp, data = login(client, "9000000001", "secret1", "asha-phone")
+    emp, data = login(client, "9000000001", "secret12", "asha-phone")
     assert client.delete(f"/admin/devices/{data['device']['id']}", headers=admin).status_code == 204
     assert client.get("/auth/me", headers=emp).status_code == 401
-    login(client, "9000000001", "secret1", "asha-new-phone")
+    login(client, "9000000001", "secret12", "asha-new-phone")
 
 
 def test_enroll_rejects_photo_without_face(client, admin):
-    uid = make_employee(client, admin, "9000000001", "Asha", enroll=False)
+    uid = make_employee(client, admin, "9000000001", "Asha", enroll_face=False)
     r = client.post(f"/admin/employees/{uid}/enroll", headers=admin,
-                    files=[("photos", face("Asha")), ("photos", ("x.jpg", b"blank", "image/jpeg")),
-                           ("photos", face("Asha"))])
+                    files=[("photos", face("Asha;e1")), ("photos", ("x.jpg", b"blank", "image/jpeg")),
+                           ("photos", face("Asha;e3"))])
     assert r.status_code == 422 and "Photo 2" in r.json()["detail"]
 
 
@@ -66,7 +62,7 @@ def test_enroll_rejects_photo_without_face(client, admin):
 
 def test_clock_in_out_own_phone(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
-    emp, _ = login(client, "9000000001", "secret1", "asha-phone")
+    emp, _ = login(client, "9000000001", "secret12", "asha-phone")
 
     r = clock(client, emp, "Asha", lat="12.97", lng="77.59", accuracy_m="10")
     assert r.status_code == 200 and r.json()["accepted"] and r.json()["type"] == "IN"
@@ -85,7 +81,7 @@ def test_clock_in_out_own_phone(client, admin):
 
 def test_wrong_face_is_rejected_and_logged(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
-    emp, _ = login(client, "9000000001", "secret1", "asha-phone")
+    emp, _ = login(client, "9000000001", "secret12", "asha-phone")
     r = clock(client, emp, "Someone Else")
     assert r.status_code == 200 and r.json()["accepted"] is False
     emps = client.get("/admin/employees", headers=admin).json()
@@ -97,10 +93,10 @@ def test_wrong_face_is_rejected_and_logged(client, admin):
 
 def test_no_face_in_photo(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
-    emp, _ = login(client, "9000000001", "secret1", "asha-phone")
-    r = client.post("/attendance/clock", files={"image": ("x.jpg", b"blank", "image/jpeg")},
-                    headers=emp)
-    assert r.status_code == 422
+    emp, _ = login(client, "9000000001", "secret12", "asha-phone")
+    ch = get_challenge(client, emp).json()
+    r = send_clock(client, emp, ch, ("x.jpg", b"blank", "image/jpeg"), [])
+    assert r.status_code == 422 and "No face" in r.json()["detail"]
 
 
 # ---------- shared phones for staff without a phone ----------
@@ -109,7 +105,7 @@ def test_no_face_in_photo(client, admin):
 def test_shared_phone_flow(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
     nophone = make_employee(client, admin, None, "Chitra", has_phone=False)
-    owner, data = login(client, "9000000001", "secret1", "asha-phone")
+    owner, data = login(client, "9000000001", "secret12", "asha-phone")
 
     # Not shared yet -> blocked
     assert client.get("/attendance/shared/staff", headers=owner).status_code == 403
@@ -136,7 +132,7 @@ def test_shared_phone_flow(client, admin):
 def test_shared_phone_cannot_clock_in_staff_with_phone(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
     bala = make_employee(client, admin, "9000000002", "Bala")
-    owner, data = login(client, "9000000001", "secret1", "asha-phone")
+    owner, data = login(client, "9000000001", "secret12", "asha-phone")
     client.patch(f"/admin/devices/{data['device']['id']}", json={"is_shared": True}, headers=admin)
     r = clock(client, owner, "Bala", for_user_id=bala)
     assert r.status_code == 403
@@ -148,7 +144,7 @@ def test_shared_phone_cannot_clock_in_staff_with_phone(client, admin):
 def test_day_summary_and_csv(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
     make_employee(client, admin, "9000000002", "Bala")
-    emp, _ = login(client, "9000000001", "secret1", "asha-phone")
+    emp, _ = login(client, "9000000001", "secret12", "asha-phone")
     clock(client, emp, "Asha")
     age_events(3 * 3600)  # IN three hours ago
     clock(client, emp, "Asha")  # OUT now
@@ -163,7 +159,7 @@ def test_day_summary_and_csv(client, admin):
     assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
     lines = r.content.decode("utf-8-sig").strip().splitlines()
     assert lines[0] == ("date,emp_code,name,in_time,out_time,hours,status,"
-                        "in_device_owner,out_device_owner")
+                        "in_device_owner,out_device_owner,regular_hours,overtime_hours")
     assert len(lines) == 3
     assert any(line.startswith(f"{d},EMP001,Asha,") and ",present,Asha,Asha" in line for line in lines)
     assert any(",EMP002,Bala,,,,absent" in line for line in lines)
@@ -181,20 +177,20 @@ def test_remove_employee_deletes_face_data(client, admin):
 
 
 def test_employee_numbers_are_auto_assigned(client, admin):
-    make_employee(client, admin, "9000000001", "Asha", enroll=False)
-    make_employee(client, admin, None, "Chitra", has_phone=False, enroll=False)
+    make_employee(client, admin, "9000000001", "Asha", enroll_face=False)
+    make_employee(client, admin, None, "Chitra", has_phone=False, enroll_face=False)
     codes = {u["name"]: u["emp_code"] for u in client.get("/admin/employees", headers=admin).json()}
     assert codes["Asha"] == "EMP001" and codes["Chitra"] == "EMP002"
     # A client-supplied code is ignored
     r = client.post("/admin/employees", headers=admin, json={
-        "emp_code": "HACK", "name": "Bala", "mobile": "9000000002", "password": "secret1"})
+        "emp_code": "HACK", "name": "Bala", "mobile": "9000000002", "password": "secret12"})
     assert r.status_code == 201 and r.json()["emp_code"] == "EMP003"
 
 
 def test_mobile_rules(client, admin):
     def create(**body):
         return client.post("/admin/employees", headers=admin,
-                           json={"name": "X", "password": "secret1", **body})
+                           json={"name": "X", "password": "secret12", **body})
 
     assert create().status_code == 422  # has phone but no mobile
     assert create(mobile="12345").status_code == 422  # not 10 digits
@@ -207,8 +203,8 @@ def test_mobile_rules(client, admin):
 
 
 def test_login_by_mobile_any_format(client, admin):
-    make_employee(client, admin, "9000000001", "Asha", enroll=False)
-    login(client, "+91 90000 00001", "secret1", "asha-phone")
+    make_employee(client, admin, "9000000001", "Asha", enroll_face=False)
+    login(client, "+91 90000 00001", "secret12", "asha-phone")
     r = client.post("/auth/login", json={"mobile": "9000000001", "password": "wrong",
                                          "device_id": "asha-phone"})
     assert r.status_code == 401
@@ -216,13 +212,13 @@ def test_login_by_mobile_any_format(client, admin):
 
 def test_no_phone_blocks_login_without_resetting(client, admin):
     uid = make_employee(client, admin, "9000000001", "Asha")
-    emp, data = login(client, "9000000001", "secret1", "asha-phone")
+    emp, data = login(client, "9000000001", "secret12", "asha-phone")
 
     r = client.patch(f"/admin/employees/{uid}", json={"has_phone": False}, headers=admin)
     assert r.status_code == 200 and r.json()["has_password"] is True
     # Existing session ends and new logins are refused...
     assert client.get("/auth/me", headers=emp).status_code == 401
-    r = client.post("/auth/login", json={"mobile": "9000000001", "password": "secret1",
+    r = client.post("/auth/login", json={"mobile": "9000000001", "password": "secret12",
                                          "device_id": "asha-phone"})
     assert r.status_code == 403 and "blocked" in r.json()["detail"]
     # ...but the phone stays registered to her
@@ -231,5 +227,5 @@ def test_no_phone_blocks_login_without_resetting(client, admin):
     # Turning it back on restores the old password and the same phone, no reset needed
     r = client.patch(f"/admin/employees/{uid}", json={"has_phone": True}, headers=admin)
     assert r.status_code == 200
-    _, again = login(client, "9000000001", "secret1", "asha-phone")
+    _, again = login(client, "9000000001", "secret12", "asha-phone")
     assert again["device"]["id"] == data["device"]["id"]

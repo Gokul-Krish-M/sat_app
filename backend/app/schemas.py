@@ -3,11 +3,14 @@ from datetime import date, datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
+MIN_PASSWORD_LEN = 8
+
+
 class LoginIn(BaseModel):
-    mobile: str
-    password: str
+    mobile: str = Field(max_length=32)
+    password: str = Field(max_length=128)
     device_id: str = Field(min_length=4, max_length=128)
-    device_model: str = ""
+    device_model: str = Field(default="", max_length=120)
 
 
 class DeviceOut(BaseModel):
@@ -48,20 +51,32 @@ class EmployeeCreate(BaseModel):
     mobile: str | None = None
     has_phone: bool = True
     # Required when has_phone is true.
-    password: str | None = Field(default=None, min_length=6)
+    password: str | None = Field(default=None, min_length=MIN_PASSWORD_LEN, max_length=128)
     role: str = "employee"
 
 
 class EmployeeUpdate(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=120)
     mobile: str | None = None
     has_phone: bool | None = None
-    password: str | None = Field(default=None, min_length=6)
+    password: str | None = Field(default=None, min_length=MIN_PASSWORD_LEN, max_length=128)
     active: bool | None = None
 
 
 class DeviceUpdate(BaseModel):
     is_shared: bool
+
+
+class ChallengeIn(BaseModel):
+    # Set on a shared phone when clocking in someone else.
+    for_user_id: int | None = None
+
+
+class ChallengeOut(BaseModel):
+    challenge_id: str
+    action: str  # "blink" / "smile": what the person must do on camera
+    frames_required: int  # live frames to send with the final photo
+    expires_at: datetime
 
 
 class ClockResult(BaseModel):
@@ -82,6 +97,7 @@ class EventOut(BaseModel):
     device_owner_name: str
     clocked_by_name: str
     selfie_url: str | None
+    reason: str = ""  # why a rejected attempt was rejected
 
 
 class DayRowOut(BaseModel):
@@ -92,6 +108,8 @@ class DayRowOut(BaseModel):
     in_time: datetime | None
     out_time: datetime | None
     hours: float | None
+    regular_hours: float | None = None
+    overtime_hours: float | None = None
     status: str
     in_device_owner: str
     out_device_owner: str
@@ -105,4 +123,33 @@ class DaySummaryOut(BaseModel):
     present: int
     absent: int
     still_in: int
+    total_hours: float = 0.0
+    overtime_hours: float = 0.0
     rows: list[DayRowOut]
+
+
+class HistoryDayOut(BaseModel):
+    """One day of one employee's attendance."""
+
+    date: date
+    status: str  # present / absent / still_in
+    in_time: datetime | None  # first IN, local time
+    out_time: datetime | None  # last OUT, local time
+    hours: float | None  # total worked
+    regular_hours: float | None
+    overtime_hours: float | None
+
+
+class HistoryOut(BaseModel):
+    user_id: int
+    emp_code: str
+    name: str
+    from_date: date
+    to_date: date
+    regular_hours_per_day: float
+    days_present: int  # present + still_in
+    days_absent: int
+    total_hours: float
+    regular_hours: float
+    overtime_hours: float
+    days: list[HistoryDayOut]  # newest first

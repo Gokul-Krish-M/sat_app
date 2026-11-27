@@ -34,8 +34,12 @@ If `dlib-bin` has no wheel for your Python version, run
 ### 3. Configure, migrate, create the first admin
 ```bash
 cp .env.example .env        # set DATABASE_URL password and a long random JWT_SECRET
+# The server refuses to start unless JWT_SECRET is 32+ random characters:
+#   python -c "import secrets; print(secrets.token_urlsafe(48))"
 .venv/bin/alembic upgrade head
 .venv/bin/python -m scripts.create_admin 9876543210 "Your Name"   # mobile = login ID
+# Passwords: min 8 characters. Where the prompt can't be used (e.g. Windows pipes),
+# pass it as NEW_PASSWORD=... in the environment.
 # Admin created before mobile login? Give it a number:
 .venv/bin/python -m scripts.set_mobile ADMIN01 9876543210
 ```
@@ -44,7 +48,7 @@ cp .env.example .env        # set DATABASE_URL password and a long random JWT_SE
 ```bash
 .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
-API docs: http://localhost:8000/docs
+API docs (only with `ENABLE_DOCS=true` in `.env`): http://localhost:8000/docs
 
 For production, put it behind nginx with HTTPS and run it with
 `--workers 2`. Back up the MySQL database and the `media/` folder. The `media/`
@@ -55,14 +59,27 @@ folder holds the face and selfie photos and must stay private.
 .venv/bin/python -m pytest
 # Tune the match threshold with real photos (<person>_<n>.jpg):
 FACE_TEST_DIR=/path/to/photos .venv/bin/python -m pytest tests/test_engine.py -s
+# Real-dlib liveness / replay / quality tests with the face_recognition sample photos
+# (obama.jpg, obama2.jpg, biden.jpg from its examples/ folder):
+FACE_SAMPLES_DIR=/path/to/samples .venv/bin/python -m pytest tests/test_engine.py
 ```
 
 ### Settings (`.env`)
 | Key | Default | Meaning |
 |---|---|---|
+| `JWT_SECRET` | none | Required, 32+ random characters |
 | `FACE_TOLERANCE` | `0.5` | Max face distance to accept. Lower = stricter. |
+| `FACE_AMBIGUITY_MARGIN` | `0.08` | Reject if another employee's face is nearly as close (look-alikes) |
+| `FACE_REPLAY_DISTANCE` | `0.08` | Closer than this to an enrolled photo / earlier selfie = replayed photo |
+| `DUPLICATE_FACE_TOLERANCE` | `0.6` | Enrollment: median distance at which a face counts as already enrolled |
+| `MIN_SHARPNESS` / `MIN_BRIGHTNESS` | `12` / `40` | Photo quality limits |
+| `FACE_FAIL_LIMIT` | `5` | Rejected attempts per employee in 15 min before a pause |
+| `LOGIN_FAIL_LIMIT_MOBILE` | `5` | Wrong passwords per number in 15 min before a pause |
+| `ENABLE_DOCS` | `false` | Expose `/docs` |
 | `TIMEZONE` | `Asia/Kolkata` | Day boundaries for "today" / reports |
 | `MEDIA_DIR` | `media` | Where photos are stored |
+
+All face thresholds are in `app/core/config.py`; tune them with real staff photos.
 
 ## Mobile app
 ```bash
@@ -81,14 +98,31 @@ flutter build apk --release --dart-define=API_URL=https://attendance.example.com
 * **Login binds the phone.** Each phone generates its own ID on first launch. The first employee
   who logs in on it owns that phone. If they change phones, the admin taps
   **Phones → Reset**.
-* **Clock-in.** The app shows a random blink or smile icon, and ML Kit checks for that action on the phone.
-  The photo is taken automatically once it does. The server matches the photo against that employee's
-  3 enrollment photos only (1:1). The first accepted event of the day is IN, and after that it
-  alternates OUT/IN. Rejected attempts are saved with the selfie for the admin to review.
+* **Clock-in.** The app asks the server for a one-time challenge; the **server** picks blink or
+  smile. ML Kit guides the person on the phone, keeps live camera frames of the action (eyes
+  open → closed, or neutral → smile) and takes the photo once it is done. The server then
+  re-checks everything itself: the action from dlib face landmarks on those frames, that every
+  frame is the same person, photo quality, and the match against that employee's enrollment
+  photos (1:1). It also rejects replayed photos (same file, or a resized copy of an enrolled
+  photo or an earlier selfie) and faces that fit another employee almost as well (look-alikes).
+  A challenge works once, for 90 seconds, for that account, phone and person. The first
+  accepted event of the day is IN, and after that it alternates OUT/IN; simultaneous requests
+  can't record two events. Rejected attempts are saved with the selfie and the reason
+  (no_match / liveness / replay / ambiguous) for the admin to review. After 5 rejections in
+  15 minutes that employee is paused.
+* **Enrollment.** 3–5 separate, sharp, well-lit photos of one person. The server refuses the
+  enrollment if the face is already enrolled for any other employee (even an inactive one),
+  compared across all photos so a different angle or lighting doesn't hide a duplicate.
+  Removing an employee frees their face. Very close look-alikes (e.g. identical twins) are
+  also refused; that's a deliberate safety choice.
+* **Sessions.** Changing a password, deactivating or removing an employee ends all of their
+  logins. Repeated wrong passwords pause logins for that number (and for the client address).
+  The last active admin cannot be deactivated.
 * **Shared phones.** Admin → Phones → switch **Shared** on. That phone then shows
   **Clock in someone else**, which lists only staff marked "no phone". The face is still
   matched against the selected person. The dashboard and CSV show which phone
-  was used, for example "via Asha's phone".
+  was used, for example "via Asha's phone". Shared phones only see a small thumbnail of each
+  person's enrollment photo (full photos are admin-only).
 * **Admin.** Attendance tab: Today / Yesterday / any date, and ⬇ to export a CSV for a date range.
   Employees tab: add, enroll a face, edit, or remove. Removing someone deletes their face data and
   keeps their attendance history.

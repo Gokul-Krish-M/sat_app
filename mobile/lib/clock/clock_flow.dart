@@ -35,14 +35,27 @@ Future<Position?> _tryPosition() async {
   }
 }
 
-/// Full clock-in/out: camera + liveness -> upload -> big result screen.
+/// Full clock-in/out: server challenge -> camera + liveness -> upload -> result screen.
 /// [forUser] is set when clocking in a no-phone employee on a shared phone.
 Future<void> runClockFlow(BuildContext context, ApiClient api, {AppUser? forUser}) async {
+  // The server, not the phone, decides which action proves liveness.
+  final LivenessChallenge challenge;
+  try {
+    challenge = await api.challenge(forUserId: forUser?.id);
+  } catch (e) {
+    if (!context.mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => ClockResultScreen(result: Future<ClockResult>.error(e)),
+    ));
+    return;
+  }
+  if (!context.mounted) return;
   final position = _tryPosition();
   final capture = await Navigator.of(context).push<CaptureResult>(MaterialPageRoute(
     builder: (_) => FaceCaptureScreen(
       personName: forUser?.name,
       personPhoto: forUser == null ? null : AuthImage(api, forUser.photoPath),
+      action: challenge.action == 'blink' ? Challenge.blink : Challenge.smile,
     ),
   ));
   if (capture == null || !context.mounted) return;
@@ -50,8 +63,9 @@ Future<void> runClockFlow(BuildContext context, ApiClient api, {AppUser? forUser
   final future = () async {
     final pos = await position.timeout(const Duration(seconds: 3), onTimeout: () => null);
     return api.clock(
+      challengeId: challenge.id,
       image: capture.photos.first,
-      liveness: capture.liveness,
+      frames: capture.frames,
       forUserId: forUser?.id,
       lat: pos?.latitude,
       lng: pos?.longitude,

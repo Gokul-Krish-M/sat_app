@@ -24,12 +24,16 @@ def verify_password(password: str, hashed: str | None) -> bool:
     return bcrypt.checkpw(password.encode(), hashed.encode())
 
 
-def create_token(user_id: int, device_pk: int) -> str:
+def create_token(user: User, device_pk: int) -> str:
     s = get_settings()
+    now = datetime.now(UTC)
     payload = {
-        "sub": str(user_id),
+        "sub": str(user.id),
         "dev": device_pk,
-        "exp": datetime.now(UTC) + timedelta(hours=s.jwt_expire_hours),
+        # Bumped on password change / deactivation, which revokes every older token.
+        "ver": user.token_version,
+        "iat": now,
+        "exp": now + timedelta(hours=s.jwt_expire_hours),
     }
     return jwt.encode(payload, s.jwt_secret, algorithm="HS256")
 
@@ -48,15 +52,29 @@ def current_session(
     if creds is None:
         raise unauthorized
     try:
-        payload = jwt.decode(creds.credentials, get_settings().jwt_secret, algorithms=["HS256"])
-    except jwt.PyJWTError:
+        payload = jwt.decode(
+            creds.credentials,
+            get_settings().jwt_secret,
+            algorithms=["HS256"],
+            options={"require": ["exp", "sub", "dev", "ver"]},
+        )
+        user_id, device_pk, version = int(payload["sub"]), int(payload["dev"]), int(payload["ver"])
+    except (jwt.PyJWTError, TypeError, ValueError):
         raise unauthorized
-    user = db.get(User, int(payload["sub"]))
-    device = db.get(Device, payload.get("dev"))
+    user = db.get(User, user_id)
+    device = db.get(Device, device_pk)
     # Device reset by admin, or reassigned -> token is no longer valid.
     if not user or not can_log_in(user) or not device or device.owner_user_id != user.id:
         raise unauthorized
+    # Password changed or account deactivated since this token was issued.
+    if version != user.token_version:
+        raise unauthorized
     return Session_(user=user, device=device)
+
+
+def revoke_tokens(user: User) -> None:
+    """Invalidate every token issued to this user so far (they must log in again)."""
+    user.token_version = (user.token_version or 0) + 1
 
 
 def can_log_in(user: User) -> bool:

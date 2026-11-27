@@ -4,7 +4,9 @@ import 'package:intl/intl.dart';
 import '../api/models.dart';
 import '../auth/session.dart';
 import '../widgets/auth_image.dart';
+import '../widgets/day_stats.dart';
 import 'clock_flow.dart';
+import 'my_attendance.dart';
 
 /// Employee home: one huge camera button, today's IN/OUT list, and — on a
 /// shared phone — a second button to clock in staff who have no phone.
@@ -18,6 +20,7 @@ class EmployeeHome extends StatefulWidget {
 
 class _EmployeeHomeState extends State<EmployeeHome> {
   List<AttendanceEvent> _today = [];
+  DayStats? _todayStats;
 
   @override
   void initState() {
@@ -29,8 +32,17 @@ class _EmployeeHomeState extends State<EmployeeHome> {
   Future<void> _load() async {
     try {
       await widget.session.refresh(); // picks up "shared phone" changes
-      final events = await widget.session.api.myToday();
-      if (mounted) setState(() => _today = events);
+      final api = widget.session.api;
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final events = await api.myToday();
+      final history = await api.myHistory(today, today);
+      if (mounted) {
+        setState(() {
+          _today = events;
+          _todayStats = history.days.isEmpty ? null : history.days.first;
+        });
+      }
     } catch (_) {}
   }
 
@@ -56,6 +68,10 @@ class _EmployeeHomeState extends State<EmployeeHome> {
       appBar: AppBar(
         title: Text(user.name),
         actions: [
+          IconButton(
+              tooltip: 'My attendance',
+              icon: const Icon(Icons.history),
+              onPressed: () => openMyAttendance(context, s.api)),
           IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
           IconButton(icon: const Icon(Icons.logout), onPressed: () => _confirmLogout(context)),
         ],
@@ -99,7 +115,8 @@ class _EmployeeHomeState extends State<EmployeeHome> {
               ),
             ),
           ],
-          const SizedBox(height: 32),
+          const SizedBox(height: 24),
+          if (_todayStats != null) DayStatsCard(stats: _todayStats!),
           for (final e in _today)
             ListTile(
               leading: Icon(e.type == 'IN' ? Icons.login : Icons.logout,
@@ -107,6 +124,14 @@ class _EmployeeHomeState extends State<EmployeeHome> {
               title: Text(e.type, style: const TextStyle(fontWeight: FontWeight.bold)),
               trailing: Text(DateFormat.jm().format(e.ts), style: const TextStyle(fontSize: 18)),
             ),
+          const SizedBox(height: 16),
+          Center(
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.calendar_month),
+              label: const Text('My attendance history'),
+              onPressed: () => openMyAttendance(context, s.api),
+            ),
+          ),
         ]),
       ),
     );
