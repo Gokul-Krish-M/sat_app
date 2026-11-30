@@ -76,16 +76,25 @@ def _fa(enc_shift=0.0, ear=0.3, mouth=0.9):
 
 
 def test_liveness_rules_unit():
-    v = liveness.verify
-    assert v("blink", [_fa(ear=0.3), _fa(ear=0.1)], _fa(ear=0.3)) is None
-    assert v("blink", [_fa(ear=0.3), _fa(ear=0.28)], _fa(ear=0.3)) == "no blink seen"
-    assert v("blink", [_fa(ear=0.1), _fa(ear=0.05)], _fa(ear=0.1)) is not None  # never open
-    assert v("blink", [_fa(ear=0.3)], _fa()) == "wrong number of frames"
-    assert v("smile", [_fa(mouth=0.9)], _fa(mouth=1.1)) is None
-    assert v("smile", [_fa(mouth=0.9)], _fa(mouth=0.92)) == "no smile seen"
-    assert v("smile", [_fa(enc_shift=1.0, mouth=0.9)], _fa(mouth=1.1)) == \
-        "frames show a different person"
-    assert v("wink", [], _fa()) == "unknown action"
+    def v(action, frames, final=None):
+        return liveness.verify(action, frames, final or _fa()).problem
+
+    o, c = _fa(ear=0.3), _fa(ear=0.1)
+    assert v("blink", [o, c, o]) == ""
+    assert v("blink", [o, _fa(ear=0.28), o]) == "no_blink"
+    assert v("blink", [_fa(ear=0.1), _fa(ear=0.05), _fa(ear=0.1)]) == "eyes_not_open"
+    assert v("blink", [o, c, c]) == "eyes_not_open"  # never re-opened
+    # Narrow eyes (open ~0.16) still work when the blink is clear
+    assert v("blink", [_fa(ear=0.16), _fa(ear=0.06), _fa(ear=0.17)]) == ""
+    assert v("blink", [o, c]) == "wrong_frame_count"
+    # The final photo is NOT used for the action (it is taken too late)
+    assert v("blink", [o, c, o], _fa(ear=0.1)) == ""
+    assert v("smile", [_fa(mouth=0.9), _fa(mouth=1.1)], _fa(mouth=0.9)) == ""
+    assert v("smile", [_fa(mouth=0.9), _fa(mouth=0.92)]) == "no_smile"
+    assert v("smile", [_fa(enc_shift=1.0, mouth=0.9), _fa(mouth=1.1)]) == "different_person"
+    assert v("wink", []) == "unknown_action"
+    assert "mouth neutral 0.900 smile 1.100" in liveness.verify(
+        "smile", [_fa(mouth=0.9), _fa(mouth=1.1)], _fa()).detail
 
 
 # ---------------- real photos ----------------
@@ -108,15 +117,15 @@ def _variant(data: bytes, fn) -> bytes:
 @needs_samples
 def test_real_smile_liveness():
     neutral, smiling = engine.analyze(_sample("obama2.jpg")), engine.analyze(_sample("obama.jpg"))
-    assert liveness.verify("smile", [neutral], smiling) is None
-    assert liveness.verify("smile", [smiling], neutral) == "no smile seen"
-    assert liveness.verify("smile", [neutral], neutral) == "no smile seen"
+    assert liveness.verify("smile", [neutral, smiling], neutral).ok
+    assert liveness.verify("smile", [smiling, neutral], neutral).problem == "no_smile"
+    assert liveness.verify("smile", [neutral, neutral], neutral).problem == "no_smile"
 
 
 @needs_samples
 def test_real_frames_of_another_person_fail_liveness():
     other, smiling = engine.analyze(_sample("biden.jpg")), engine.analyze(_sample("obama.jpg"))
-    assert liveness.verify("smile", [other], smiling) == "frames show a different person"
+    assert liveness.verify("smile", [other, smiling], smiling).problem == "different_person"
 
 
 @needs_samples

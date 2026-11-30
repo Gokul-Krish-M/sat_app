@@ -56,7 +56,7 @@ def test_still_photo_with_fake_liveness_label_is_rejected(client, asha, action):
     ch = get_challenge(client, emp).json()
     photo = face("Asha;still")
     # Same still photo sent as every frame: no blink can be measured.
-    r = send_clock(client, emp, ch, photo, [photo, photo], liveness="blink")
+    r = send_clock(client, emp, ch, photo, [photo, photo, photo], liveness="blink")
     assert r.status_code == 200 and r.json()["accepted"] is False
     assert events(uid)[-1].reason == "liveness"
 
@@ -72,27 +72,31 @@ def test_blink_challenge_needs_a_real_blink(client, asha, action):
     uid, emp = asha
     action("blink")
     ch = get_challenge(client, emp).json()
-    assert ch["action"] == "blink" and ch["frames_required"] == 2
+    assert ch["action"] == "blink" and ch["frames_required"] == 3
     # Eyes never close
-    r = send_clock(client, emp, ch, face("Asha;b1"), [face("Asha;b2"), face("Asha;b3")])
+    r = send_clock(client, emp, ch, face("Asha;b1"),
+                   [face("Asha;b2"), face("Asha;b3"), face("Asha;b3b")])
     assert r.json()["accepted"] is False and events(uid)[-1].reason == "liveness"
-    # Eyes closed in the final photo too (photo of a sleeping/eyes-shut person)
+    assert "Blink not seen" in r.json()["message"]
+    # Eyes never open again (photos of an eyes-shut person)
     ch = get_challenge(client, emp).json()
-    r = send_clock(client, emp, ch, face("Asha;closed;b4"),
-                   [face("Asha;b5"), face("Asha;closed;b6")])
-    assert r.json()["accepted"] is False
+    r = send_clock(client, emp, ch, face("Asha;b4"),
+                   [face("Asha;b5"), face("Asha;closed;b6"), face("Asha;closed;b7")])
+    assert r.json()["accepted"] is False and "eyes wide open" in r.json()["message"]
 
 
 def test_smile_challenge_needs_a_real_smile(client, asha, action):
     uid, emp = asha
     action("smile")
     ch = get_challenge(client, emp).json()
-    assert ch["action"] == "smile" and ch["frames_required"] == 1
-    r = send_clock(client, emp, ch, face("Asha;s1"), [face("Asha;s2")])
+    assert ch["action"] == "smile" and ch["frames_required"] == 2
+    r = send_clock(client, emp, ch, face("Asha;s1"), [face("Asha;s2"), face("Asha;s2b")])
     assert r.json()["accepted"] is False and events(uid)[-1].reason == "liveness"
+    assert "Smile not seen" in r.json()["message"]
     # Smiling in both frames is not a smile *action* either (a smiling photo)
     ch = get_challenge(client, emp).json()
-    r = send_clock(client, emp, ch, face("Asha;smile;s3"), [face("Asha;smile;s4")])
+    r = send_clock(client, emp, ch, face("Asha;smile;s3"),
+                   [face("Asha;smile;s4"), face("Asha;smile;s5")])
     assert r.json()["accepted"] is False
 
 
@@ -106,7 +110,8 @@ def test_action_must_match_the_challenge(client, asha, action):
     assert r.status_code == 422  # wrong number of frames for a blink
     action("blink")
     ch = get_challenge(client, emp).json()
-    r = send_clock(client, emp, ch, face("Asha;smile;q1"), [face("Asha;q2"), face("Asha;q3")])
+    r = send_clock(client, emp, ch, face("Asha;q1"),
+                   [face("Asha;q2"), face("Asha;smile;q3"), face("Asha;q4")])
     assert r.json()["accepted"] is False
 
 
@@ -231,7 +236,8 @@ def test_replaying_the_enrollment_photo_is_rejected(client, asha, action):
     action("smile")
     ch = get_challenge(client, emp).json()
     # Final photo = exact enrollment photo; frame = another copy (resized) of it.
-    r = send_clock(client, emp, ch, face("Asha;e1"), [face("Asha;e1;copy")])
+    r = send_clock(client, emp, ch, face("Asha;e1"),
+                   [face("Asha;e1;copy"), face("Asha;smile;e1x")])
     assert r.json()["accepted"] is False and events(uid)[-1].reason == "replay"
 
 
@@ -239,7 +245,8 @@ def test_resized_copy_of_enrollment_photo_is_rejected(client, asha, action):
     uid, emp = asha
     action("smile")
     ch = get_challenge(client, emp).json()
-    r = send_clock(client, emp, ch, face("Asha;e2;copy"), [face("Asha;n77")])
+    r = send_clock(client, emp, ch, face("Asha;e2;copy"),
+                   [face("Asha;n77"), face("Asha;smile;m77")])
     assert r.json()["accepted"] is False and events(uid)[-1].reason == "replay"
 
 
@@ -248,12 +255,14 @@ def test_replaying_an_earlier_selfie_is_rejected(client, asha, action):
     action("smile")
     ch = get_challenge(client, emp).json()
     selfie = face("Asha;smile;day1")
-    assert send_clock(client, emp, ch, selfie, [face("Asha;n0")]).json()["accepted"] is True
+    assert send_clock(client, emp, ch, selfie,
+                      [face("Asha;n0"), face("Asha;smile;m0")]).json()["accepted"] is True
     age_events()
     # 1) the exact same file, 2) a resized/re-compressed copy of it
     for i, photo in enumerate([selfie, face("Asha;smile;day1;copy")]):
         ch = get_challenge(client, emp).json()
-        r = send_clock(client, emp, ch, photo, [face(f"Asha;n{i + 1}")])
+        r = send_clock(client, emp, ch, photo,
+                       [face(f"Asha;n{i + 1}"), face(f"Asha;smile;m{i + 1}")])
         assert r.json()["accepted"] is False and events(uid)[-1].reason == "replay"
 
 
@@ -284,6 +293,42 @@ def test_ambiguous_face_between_two_employees_is_rejected(client, admin, action)
     assert r.json()["accepted"] is False
     uid = next(u["id"] for u in asha_id if u["name"] == "Asha")
     assert events(uid)[-1].reason in ("ambiguous", "no_match")
+
+
+def test_action_judged_on_stream_frames_not_on_late_final_photo(client, asha, action):
+    """Regression (real phone): the camera takes the final photo ~0.5-1 s after the
+    action, when the smile has faded / the eyes are still re-opening. Must be accepted."""
+    _, emp = asha
+    action("smile")
+    ch = get_challenge(client, emp).json()
+    r = send_clock(client, emp, ch, face("Asha;late1"),  # neutral final photo
+                   [face("Asha;n91"), face("Asha;smile;m91")])
+    assert r.json()["accepted"] is True, r.text
+    age_events()
+    action("blink")
+    ch = get_challenge(client, emp).json()
+    r = send_clock(client, emp, ch, face("Asha;closed;late2"),  # half-shut final photo
+                   [face("Asha;o92"), face("Asha;closed;k92"), face("Asha;a92")])
+    assert r.json()["accepted"] is True, r.text
+
+
+def test_unclear_actions_by_the_real_employee_have_a_higher_limit(client, asha, action):
+    """5 unclear blinks (face matched) must not lock the real employee out."""
+    _, emp = asha
+    action("smile")
+    for i in range(5):
+        ch = get_challenge(client, emp).json()
+        r = send_clock(client, emp, ch, face(f"Asha;u{i}"),
+                       [face(f"Asha;un{i}"), face(f"Asha;um{i}")])  # no smile
+        assert r.json()["accepted"] is False
+    assert clock(client, emp, "Asha").json()["accepted"] is True  # not locked out
+    for i in range(10):
+        ch = get_challenge(client, emp)
+        if ch.status_code == 429:
+            break
+        send_clock(client, emp, ch.json(), face(f"Asha;w{i}"),
+                   [face(f"Asha;wn{i}"), face(f"Asha;wm{i}")])
+    assert get_challenge(client, emp).status_code == 429  # 10 unclear attempts: paused
 
 
 def test_lockout_after_repeated_failures(client, asha):
@@ -393,7 +438,8 @@ def test_poor_quality_clock_photo(client, asha, action, flag, msg):
     _, emp = asha
     action("smile")
     ch = get_challenge(client, emp).json()
-    r = send_clock(client, emp, ch, face(f"Asha;smile;{flag}"), [face("Asha;n1")])
+    r = send_clock(client, emp, ch, face(f"Asha;smile;{flag}"),
+                   [face("Asha;n1"), face("Asha;smile;m1")])
     assert r.status_code == 422 and msg in r.json()["detail"]
 
 

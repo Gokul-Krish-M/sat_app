@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     jwt_expire_hours: int = 24 * 30
     media_dir: Path = Path("media")
     timezone: str = "Asia/Kolkata"
+    # A clock-out more than this many hours after the clock-in does not close that shift
+    # (forgotten clock-out); within it, an OUT after midnight closes an overnight shift.
+    max_shift_hours: int = 20
     # Hours per day counted as regular time; anything above is overtime.
     regular_hours_per_day: float = 8.0
     # Ignore a second clock attempt within this many seconds (double taps).
@@ -56,13 +59,15 @@ class Settings(BaseSettings):
     liveness_challenge_seconds: int = 90
     # Blink: closed-eye frame EAR must be <= this fraction of the open-eye EAR...
     blink_closed_ratio: float = 0.75
-    # ...and the open-eye EAR must be at least this (eyes really open).
-    blink_open_min_ear: float = 0.18
+    # ...and the open-eye EAR must be at least this (eyes really open). Measured on real
+    # phone captures: narrow eyes / phone held low give ~0.15-0.2 with eyes open.
+    blink_open_min_ear: float = 0.14
     # Smile: mouth width / eye distance must grow by at least this factor.
     smile_min_growth: float = 1.08
 
     # ---- abuse limits ----
-    face_fail_limit: int = 5  # rejected attempts for one employee...
+    face_fail_limit: int = 5  # wrong-face / replay attempts for one employee...
+    liveness_fail_limit: int = 10  # blink/smile not clear (face matched): separate limit
     face_fail_window_minutes: int = 15  # ...within this window lock that employee out
     clocker_fail_limit: int = 10  # rejected attempts made from one account (shared phone)
     challenge_limit: int = 10  # liveness challenges per account...

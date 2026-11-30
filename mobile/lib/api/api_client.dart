@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 
 import '../config.dart';
+import '../salary/salary_models.dart';
 import 'models.dart';
 
 class ApiException implements Exception {
@@ -205,6 +206,44 @@ class ApiClient {
   Future<AttendanceHistory> userHistory(int userId, DateTime from, DateTime to) async =>
       AttendanceHistory.fromJson(await _get('/admin/attendance/$userId/history',
           {'from': _ymd.format(from), 'to': _ymd.format(to)}));
+
+  // ---------- salary (admin) ----------
+
+  Future<List<SalaryEmployee>> salaryEmployees() async =>
+      (await _get('/admin/salary/employees') as List)
+          .map((e) => SalaryEmployee.fromJson(e))
+          .toList();
+
+  Future<SalaryConfig> setSalaryConfig(int userId, Map<String, Object> body) async =>
+      SalaryConfig.fromJson(
+          await _json('PUT', '/admin/salary/employees/$userId/config', body));
+
+  Future<SalarySlip> salarySlip(int userId, int year, int month) async =>
+      SalarySlip.fromJson(await _get('/admin/salary/$userId/$year/$month'));
+
+  /// Server-side validation + calculation of the edits, without saving.
+  Future<SalarySlip> calculateSalary(int userId, int year, int month, Map overrides) async =>
+      SalarySlip.fromJson(await _json(
+          'POST', '/admin/salary/$userId/$year/$month/calculate', {'overrides': overrides}));
+
+  Future<SalarySlip> saveSalaryDraft(int userId, int year, int month, Map overrides) async =>
+      SalarySlip.fromJson(
+          await _json('PUT', '/admin/salary/$userId/$year/$month', {'overrides': overrides}));
+
+  Future<SalarySlip> finalizeSalary(int userId, int year, int month, Map overrides) async =>
+      SalarySlip.fromJson(await _json(
+          'POST', '/admin/salary/$userId/$year/$month/finalize', {'overrides': overrides}));
+
+  Future<List<Holiday>> holidays(int year) async =>
+      (await _get('/admin/salary/holidays', {'year': '$year'}) as List)
+          .map((h) => Holiday.fromJson(h))
+          .toList();
+
+  Future<void> addHoliday(DateTime day, String name) =>
+      _json('POST', '/admin/salary/holidays', {'day': _ymd.format(day), 'name': name});
+
+  Future<void> deleteHoliday(int id) =>
+      _send(http.delete(_uri('/admin/salary/holidays/$id'), headers: authHeaders));
 
   /// Returns (filename, bytes) of the CSV report.
   Future<(String, Uint8List)> attendanceCsv(DateTime from, DateTime to) async {

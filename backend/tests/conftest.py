@@ -172,9 +172,11 @@ def live_capture(person: str, action: str, frames_person: str | None = None):
     """What the phone sends for a real live capture: (final photo, frames)."""
     i = next(_n)
     fp = frames_person or person
-    if action == "blink":
-        return face(f"{person};c{i}"), [face(f"{fp};o{i}"), face(f"{fp};closed;k{i}")]
-    return face(f"{person};smile;c{i}"), [face(f"{fp};n{i}")]
+    if action == "blink":  # stream frames: open, closed, open again
+        return face(f"{person};c{i}"), [face(f"{fp};o{i}"), face(f"{fp};closed;k{i}"),
+                                        face(f"{fp};a{i}")]
+    # stream frames: neutral, smiling (final photo may already be neutral again)
+    return face(f"{person};c{i}"), [face(f"{fp};n{i}"), face(f"{fp};smile;m{i}")]
 
 
 def send_clock(client, headers, challenge, final, frames, for_user_id=None, **form):

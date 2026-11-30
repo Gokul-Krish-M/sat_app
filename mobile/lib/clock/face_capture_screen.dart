@@ -76,9 +76,11 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
   late Challenge _challenge;
   // Blink: open -> closed -> open. Smile: neutral -> smile.
   bool _sawOpen = false, _sawClosed = false, _sawNeutral = false;
-  // Evidence frames: the latest open-eye / neutral frame before the action, and the
-  // closed-eye frame.
-  RawFrame? _beforeFrame, _closedFrame;
+  // Evidence frames from the live stream, grabbed at the exact moments of the action
+  // (the final photo comes ~0.5-1 s later, when a smile may already have faded):
+  //   blink: latest open-eye frame before, the closed-eye frame, the re-opened frame
+  //   smile: latest neutral frame before, the smiling frame
+  RawFrame? _beforeFrame, _closedFrame, _afterFrame;
 
   final List<Uint8List> _enrollPhotos = [];
 
@@ -95,7 +97,7 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
   void _newChallenge() {
     _challenge = widget.action ?? Challenge.values[Random().nextInt(Challenge.values.length)];
     _sawOpen = _sawClosed = _sawNeutral = false;
-    _beforeFrame = _closedFrame = null;
+    _beforeFrame = _closedFrame = _afterFrame = null;
     _timedOut = false;
     _timeoutTimer?.cancel();
     if (!widget.enrollMode) {
@@ -229,6 +231,7 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
             setState(() => _sawClosed = true);
           }
         } else if (open) {
+          _afterFrame = _keep(image);
           _capture(); // eyes re-opened: take the photo with eyes open
         }
       case Challenge.smile:
@@ -238,6 +241,7 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
           _sawNeutral = true;
           _beforeFrame = _keep(image); // latest neutral frame before the smile
         } else if (_sawNeutral && s > 0.8) {
+          _afterFrame = _keep(image); // the smile itself, before it fades
           _capture();
         }
     }
@@ -258,7 +262,9 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
       if (!mounted) return;
 
       if (!widget.enrollMode) {
-        final evidence = [_beforeFrame, if (_challenge == Challenge.blink) _closedFrame];
+        final evidence = _challenge == Challenge.blink
+            ? [_beforeFrame, _closedFrame, _afterFrame]
+            : [_beforeFrame, _afterFrame];
         final frames = <Uint8List>[
           for (final f in evidence)
             if (f != null) await f.toJpeg(),

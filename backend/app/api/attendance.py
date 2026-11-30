@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import secrets
 from datetime import date, timedelta
 
@@ -40,11 +41,22 @@ router = APIRouter(prefix="/attendance", tags=["attendance"])
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_FRAMES = max(liveness.FRAMES_REQUIRED.values())
 
+log = logging.getLogger("attendance.clock")
+
 _REJECT_MESSAGES = {
     RejectReason.NO_MATCH: "Face did not match",
     RejectReason.AMBIGUOUS: "Face did not match",
     RejectReason.LIVENESS: "Liveness check failed. Please follow the on-screen action.",
     RejectReason.REPLAY: "Photo rejected. Use the live camera.",
+}
+# Liveness failures of a matching face are almost always the real employee doing the
+# action a bit off; tell them exactly what to do differently.
+_LIVENESS_HINTS = {
+    "no_blink": "Blink not seen clearly. Hold the phone at arm's length and blink once, fully.",
+    "eyes_not_open": "Keep your eyes wide open before and after the blink, "
+                     "with the phone at eye level.",
+    "no_smile": "Smile not seen clearly. Start with a relaxed face, then give a big smile.",
+    "different_person": "Only the person clocking in should be in front of the camera.",
 }
 
 
@@ -158,8 +170,16 @@ def clock(
         reason = RejectReason.REPLAY
     if reason is None and distance > s.face_tolerance:
         reason = RejectReason.NO_MATCH
-    if reason is None and liveness.verify(ch.action, frame_analyses, final) is not None:
-        reason = RejectReason.LIVENESS
+    message = None
+    if reason is None:
+        verdict = liveness.verify(ch.action, frame_analyses, final)
+        log.info(
+            "liveness user=%s action=%s ok=%s problem=%s %s",
+            target.id, ch.action, verdict.ok, verdict.problem, verdict.detail,
+        )
+        if not verdict.ok:
+            reason = RejectReason.LIVENESS
+            message = _LIVENESS_HINTS.get(verdict.problem)
     if reason is None:
         other = faces.closest_other_distance(db, target.id, final.encoding)
         if other < distance + s.face_ambiguity_margin:
@@ -204,7 +224,9 @@ def clock(
 
     if reason is not None:
         return ClockResult(
-            accepted=False, employee_name=target.name, message=_REJECT_MESSAGES[reason]
+            accepted=False,
+            employee_name=target.name,
+            message=message or _REJECT_MESSAGES[reason],
         )
     return ClockResult(
         accepted=True,
@@ -272,15 +294,25 @@ def _read_limited(f: UploadFile) -> bytes:
 
 
 def _check_lockout(db: Session, sess: Session_, target: User) -> None:
-    """Too many rejected face attempts -> pause. Stops guessing with many photos, and a
-    shared-phone owner cycling through staff."""
+    """Too many rejected attempts -> pause. Stops guessing with many photos, and a
+    shared-phone owner cycling through staff.
+
+    Wrong face / look-alike / replayed photo: suspicious, low limit.
+    Liveness only (the face matched, the blink/smile was not clear): almost always the
+    real employee, so a separate, higher limit.
+    """
     s = get_settings()
     since = utcnow() - timedelta(minutes=s.face_fail_window_minutes)
     rejected = select(func.count(AttendanceEvent.id)).where(
         AttendanceEvent.status == EventStatus.REJECTED, AttendanceEvent.ts >= since
     )
-    if db.scalar(rejected.where(AttendanceEvent.user_id == target.id)) >= s.face_fail_limit or (
-        db.scalar(rejected.where(AttendanceEvent.clocked_by_id == sess.user.id))
+    suspicious = rejected.where(AttendanceEvent.reason != RejectReason.LIVENESS)
+    liveness_only = rejected.where(AttendanceEvent.reason == RejectReason.LIVENESS)
+    if (
+        db.scalar(suspicious.where(AttendanceEvent.user_id == target.id)) >= s.face_fail_limit
+        or db.scalar(liveness_only.where(AttendanceEvent.user_id == target.id))
+        >= s.liveness_fail_limit
+        or db.scalar(rejected.where(AttendanceEvent.clocked_by_id == sess.user.id))
         >= s.clocker_fail_limit
     ):
         raise HTTPException(

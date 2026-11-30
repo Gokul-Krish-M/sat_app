@@ -5,10 +5,15 @@ anyone could fake with a direct API call and a still photo. Now:
 
 1. The server picks the action (POST /attendance/challenge) and issues a one-time,
    short-lived challenge bound to the account, the phone and the person clocking in.
-2. The phone sends live camera frames recorded while the action happened, plus the
-   final photo.
+2. The phone sends live camera-stream frames grabbed at the exact moments of the
+   action, plus the final photo.
 3. The server measures the action itself from dlib landmarks on those frames and checks
    every frame shows the same person as the final photo.
+
+The action is judged on the stream frames only, never on the final photo: the camera
+takes the final photo ~0.5-1 s after the action, when a smile has already faded or the
+eyes are still re-opening (measured on real attempts). All frames come from the same
+stream at the same resolution, so their measurements are directly comparable.
 
 A still photo (printed, on a screen, or downloaded) cannot produce the eye-closure or
 mouth-width change, so it fails. Residual risk: a pre-recorded *video* of the employee
@@ -18,6 +23,7 @@ make it harder, and rejected attempts are kept with selfies for the admin to rev
 """
 
 import random
+from dataclasses import dataclass
 from enum import StrEnum
 
 from app.core.config import get_settings
@@ -29,10 +35,10 @@ class Action(StrEnum):
     SMILE = "smile"
 
 
-# Frames the phone must send per action, in the order they were seen.
-#   blink: [eyes open, eyes closed]   + final photo (eyes open again)
-#   smile: [neutral face]             + final photo (smiling)
-FRAMES_REQUIRED = {Action.BLINK: 2, Action.SMILE: 1}
+# Stream frames the phone must send per action, in the order they were seen.
+#   blink: [eyes open, eyes closed, eyes open again]
+#   smile: [neutral face, smiling face]
+FRAMES_REQUIRED = {Action.BLINK: 3, Action.SMILE: 2}
 
 _rng = random.SystemRandom()
 
@@ -41,32 +47,44 @@ def pick_action() -> Action:
     return _rng.choice(list(Action))
 
 
-def verify(action: str, frames: list[FaceAnalysis], final: FaceAnalysis) -> str | None:
-    """Return None when the action is verified, else a short failure reason."""
+@dataclass
+class Verdict:
+    ok: bool
+    problem: str = ""  # machine-readable: different_person / no_blink / eyes_not_open / ...
+    detail: str = ""  # measurements, for the server log / threshold tuning
+
+
+def verify(action: str, frames: list[FaceAnalysis], final: FaceAnalysis) -> Verdict:
     s = get_settings()
     try:
         act = Action(action)
     except ValueError:
-        return "unknown action"
+        return Verdict(False, "unknown_action")
     if len(frames) != FRAMES_REQUIRED[act]:
-        return "wrong number of frames"
+        return Verdict(False, "wrong_frame_count")
 
     # Every frame must be the same person as the final photo; otherwise someone could
     # blink in front of the camera and attach a (non-live) photo of the employee.
-    for f in frames:
-        if best_distance([final.encoding], f.encoding) > s.face_frame_tolerance:
-            return "frames show a different person"
+    dists = [best_distance([final.encoding], f.encoding) for f in frames]
+    if max(dists) > s.face_frame_tolerance:
+        return Verdict(False, "different_person", f"frame distances {_fmt(dists)}")
 
     if act is Action.BLINK:
-        before, closed = frames
-        open_ref = min(before.ear, final.ear)
+        before, closed, after = frames
+        open_ref = min(before.ear, after.ear)
+        detail = f"ear open {before.ear:.3f}/{after.ear:.3f} closed {closed.ear:.3f}"
         if open_ref < s.blink_open_min_ear:
-            return "eyes not open before/after the blink"
+            return Verdict(False, "eyes_not_open", detail)
         if closed.ear > open_ref * s.blink_closed_ratio:
-            return "no blink seen"
-        return None
+            return Verdict(False, "no_blink", detail)
+        return Verdict(True, detail=detail)
 
-    neutral = frames[0]
-    if neutral.mouth_ratio <= 0 or final.mouth_ratio < neutral.mouth_ratio * s.smile_min_growth:
-        return "no smile seen"
-    return None
+    neutral, smiling = frames
+    detail = f"mouth neutral {neutral.mouth_ratio:.3f} smile {smiling.mouth_ratio:.3f}"
+    if neutral.mouth_ratio <= 0 or smiling.mouth_ratio < neutral.mouth_ratio * s.smile_min_growth:
+        return Verdict(False, "no_smile", detail)
+    return Verdict(True, detail=detail)
+
+
+def _fmt(xs: list[float]) -> str:
+    return ", ".join(f"{x:.3f}" for x in xs)

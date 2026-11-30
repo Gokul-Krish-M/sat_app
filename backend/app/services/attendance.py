@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import AttendanceEvent, EventStatus, EventType, Role, User
+from app.models import AttendanceEvent, EventStatus, EventType, Role, User, utcnow
 
 
 def to_local(ts: datetime) -> datetime:
@@ -42,11 +42,82 @@ def accepted_events(db: Session, user_id: int, day: date) -> list[AttendanceEven
 
 
 def next_event_type(db: Session, user_id: int) -> EventType:
-    """Alternate IN/OUT within the local day; the first event of a day is IN."""
-    events = accepted_events(db, user_id, local_today())
-    if events and events[-1].type == EventType.IN:
+    """OUT if the employee has an open shift (an IN within MAX_SHIFT_HOURS), else IN.
+
+    Not tied to the calendar day, so a night shift (IN 22:00, OUT 06:00) gets its OUT,
+    and a forgotten clock-out from yesterday does not turn today's arrival into an OUT.
+    """
+    last = db.scalar(
+        select(AttendanceEvent)
+        .where(AttendanceEvent.user_id == user_id, AttendanceEvent.status == EventStatus.ACCEPTED)
+        .order_by(AttendanceEvent.ts.desc())
+        .limit(1)
+    )
+    max_open = timedelta(hours=get_settings().max_shift_hours)
+    if last and last.type == EventType.IN and utcnow() - last.ts <= max_open:
         return EventType.OUT
     return EventType.IN
+
+
+@dataclass
+class Shift:
+    """One IN and the OUT that closed it (None: never clocked out)."""
+
+    in_ev: AttendanceEvent
+    out_ev: AttendanceEvent | None
+
+    @property
+    def seconds(self) -> float:
+        return (self.out_ev.ts - self.in_ev.ts).total_seconds() if self.out_ev else 0.0
+
+    @property
+    def day(self) -> date:
+        """A shift belongs to the local day of its clock-in (night shifts included)."""
+        return to_local(self.in_ev.ts).date()
+
+
+def pair_shifts(events: list[AttendanceEvent]) -> list[Shift]:
+    """Pair accepted events (sorted by time) into IN->OUT shifts.
+
+    An OUT closes the open IN if it comes within MAX_SHIFT_HOURS; an OUT with no open IN
+    belongs to a shift that started before the queried window and is skipped.
+    """
+    max_open = timedelta(hours=get_settings().max_shift_hours)
+    shifts: list[Shift] = []
+    open_in: AttendanceEvent | None = None
+    for e in events:
+        if e.type == EventType.IN:
+            if open_in is not None:
+                shifts.append(Shift(open_in, None))
+            open_in = e
+        elif open_in is not None:
+            if e.ts - open_in.ts <= max_open:
+                shifts.append(Shift(open_in, e))
+            else:
+                shifts.append(Shift(open_in, None))
+            open_in = None
+    if open_in is not None:
+        shifts.append(Shift(open_in, None))
+    return shifts
+
+
+def shifts_by_day(
+    db: Session, first: date, last: date, user_id: int | None = None
+) -> dict[int, dict[date, list[Shift]]]:
+    """{user_id: {clock-in day: [shifts]}} for shifts that started between first and last.
+    Events up to MAX_SHIFT_HOURS after `last` are read so overnight OUTs are found."""
+    start, _ = day_bounds_utc(first)
+    _, end = day_bounds_utc(last)
+    end += timedelta(hours=get_settings().max_shift_hours)
+    by_user: dict[int, list[AttendanceEvent]] = {}
+    for e in _accepted_between(db, start, end, user_id):
+        by_user.setdefault(e.user_id, []).append(e)
+    out: dict[int, dict[date, list[Shift]]] = {}
+    for uid, evs in by_user.items():
+        for sh in pair_shifts(evs):
+            if first <= sh.day <= last:
+                out.setdefault(uid, {}).setdefault(sh.day, []).append(sh)
+    return out
 
 
 @dataclass
@@ -76,19 +147,18 @@ def split_hours(hours: float | None) -> tuple[float | None, float | None]:
     return round(min(hours, regular_cap), 2), round(max(hours - regular_cap, 0.0), 2)
 
 
-def _day_row(u: User, day: date, evs: list[AttendanceEvent]) -> DayRow:
-    first_in = next((e for e in evs if e.type == EventType.IN), None)
-    outs = [e for e in evs if e.type == EventType.OUT]
-    last_out = outs[-1] if outs else None
-    if not first_in:
+def _day_row(u: User, day: date, shifts: list[Shift]) -> DayRow:
+    first_in = shifts[0].in_ev if shifts else None
+    last_out = shifts[-1].out_ev if shifts else None
+    if not shifts:
         status = "absent"
-    elif evs[-1].type == EventType.IN:
+    elif last_out is None:
         status = "still_in"
     else:
         status = "present"
     hours = None
-    if first_in and last_out and status == "present":
-        hours = round(_worked_seconds(evs) / 3600, 2)
+    if status == "present":
+        hours = round(sum(sh.seconds for sh in shifts) / 3600, 2)
     regular, overtime = split_hours(hours)
     return DayRow(
         day=day,
@@ -132,11 +202,8 @@ def summarize_day(db: Session, day: date) -> list[DayRow]:
             .order_by(User.name)
         )
     )
-    start, end = day_bounds_utc(day)
-    by_user: dict[int, list[AttendanceEvent]] = {}
-    for e in _accepted_between(db, start, end):
-        by_user.setdefault(e.user_id, []).append(e)
-    return [_day_row(u, day, by_user.get(u.id, [])) for u in users]
+    by_user = shifts_by_day(db, day, day)
+    return [_day_row(u, day, by_user.get(u.id, {}).get(day, [])) for u in users]
 
 
 def user_history(db: Session, user: User, first: date, last: date) -> list[DayRow]:
@@ -146,25 +213,9 @@ def user_history(db: Session, user: User, first: date, last: date) -> list[DayRo
     first, last = max(first, joined), min(last, local_today())
     if last < first:
         return []
-    start, _ = day_bounds_utc(first)
-    _, end = day_bounds_utc(last)
-    by_day: dict[date, list[AttendanceEvent]] = {}
-    for e in _accepted_between(db, start, end, user.id):
-        by_day.setdefault(to_local(e.ts).date(), []).append(e)
+    by_day = shifts_by_day(db, first, last, user.id).get(user.id, {})
     rows, day = [], last
     while day >= first:
         rows.append(_day_row(user, day, by_day.get(day, [])))
         day -= timedelta(days=1)
     return rows
-
-
-def _worked_seconds(evs: list[AttendanceEvent]) -> float:
-    """Sum of IN->OUT pairs, so a lunch break clocked out/in is not counted."""
-    total, opened = 0.0, None
-    for e in evs:
-        if e.type == EventType.IN:
-            opened = e.ts
-        elif opened is not None:
-            total += (e.ts - opened).total_seconds()
-            opened = None
-    return total

@@ -4,6 +4,7 @@ import '../auth/session.dart';
 import 'dashboard_screen.dart';
 import 'devices_screen.dart';
 import 'employees_screen.dart';
+import '../salary/salary_home.dart';
 
 class AdminHome extends StatefulWidget {
   const AdminHome({super.key, required this.session});
@@ -22,6 +23,7 @@ class _AdminHomeState extends State<AdminHome> {
       DashboardScreen(session: widget.session),
       EmployeesScreen(session: widget.session),
       DevicesScreen(session: widget.session),
+      SalaryHome(session: widget.session),
     ];
     return Scaffold(
       body: IndexedStack(index: _tab, children: pages),
@@ -32,6 +34,7 @@ class _AdminHomeState extends State<AdminHome> {
           NavigationDestination(icon: Icon(Icons.today), label: 'Attendance'),
           NavigationDestination(icon: Icon(Icons.people), label: 'Employees'),
           NavigationDestination(icon: Icon(Icons.phone_android), label: 'Phones'),
+          NavigationDestination(icon: Icon(Icons.currency_rupee), label: 'Salary'),
         ],
       ),
     );
