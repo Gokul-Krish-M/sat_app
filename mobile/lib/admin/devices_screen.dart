@@ -85,8 +85,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
               const Padding(
                 padding: EdgeInsets.all(16),
                 child: Text(
-                    'Turn on "Shared" for the phones that staff without a phone '
-                    'can use to clock in.'),
+                    'Staff without their own phone clock in on a shared phone. Turn on '
+                    '"Shared" for an employee\'s phone kept at work for this. Admin phones '
+                    'open the admin app, so they can\'t be shared.'),
               ),
               for (final d in devices) ...[
                 // One row per phone: owner + status on the left, its own
@@ -106,12 +107,26 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Switch(value: d.isShared, onChanged: (v) => _toggle(d, v)),
+                    // Admin phones can't be shared (unless an old one was: allow off).
+                    if (!d.ownerIsAdmin || d.isShared)
+                      Column(mainAxisSize: MainAxisSize.min, children: [
+                        SizedBox(
+                          height: 32,
+                          child: Switch(value: d.isShared, onChanged: (v) => _toggle(d, v)),
+                        ),
+                        Text('Shared', style: Theme.of(context).textTheme.labelSmall),
+                      ]),
                     PopupMenuButton<String>(
+                      tooltip: 'Actions',
                       enabled: d.id != myDevice,
                       onSelected: (_) => _reset(d),
                       itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'reset', child: Text('Reset phone')),
+                        PopupMenuItem(
+                            value: 'reset',
+                            child: ListTile(
+                                leading: Icon(Icons.restart_alt),
+                                title: Text('Reset phone'),
+                                subtitle: Text('Owner can then log in on a new phone'))),
                       ],
                     ),
                   ]),

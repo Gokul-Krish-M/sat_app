@@ -1,4 +1,6 @@
-from datetime import timedelta
+import csv
+import io
+from datetime import date, timedelta
 
 from app.db import SessionLocal
 from app.models import AttendanceEvent
@@ -22,7 +24,7 @@ def test_employee_cannot_use_admin_endpoints(client, admin):
     assert client.get("/admin/employees", headers=emp).status_code == 403
     assert client.post("/admin/employees/1/enroll", headers=emp,
                        files=[("photos", face("x"))] * 3).status_code == 403
-    assert client.get("/admin/reports/attendance.csv?from=2026-01-01&to=2026-01-02",
+    assert client.get("/admin/reports/attendance.csv?year=2026&month=1",
                       headers=emp).status_code == 403
 
 
@@ -154,15 +156,18 @@ def test_day_summary_and_csv(client, admin):
     asha = next(x for x in day["rows"] if x["name"] == "Asha")
     assert asha["status"] == "present" and 2.9 < asha["hours"] < 3.1
 
-    d = day["date"]
-    r = client.get(f"/admin/reports/attendance.csv?from={d}&to={d}", headers=admin)
+    d = date.fromisoformat(day["date"])
+    r = client.get(f"/admin/reports/attendance.csv?year={d.year}&month={d.month}", headers=admin)
     assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
-    lines = r.content.decode("utf-8-sig").strip().splitlines()
-    assert lines[0] == ("date,emp_code,name,in_time,out_time,hours,status,"
-                        "in_device_owner,out_device_owner,regular_hours,overtime_hours")
-    assert len(lines) == 3
-    assert any(line.startswith(f"{d},EMP001,Asha,") and ",present,Asha,Asha" in line for line in lines)
-    assert any(",EMP002,Bala,,,,absent" in line for line in lines)
+    rows = list(csv.reader(io.StringIO(r.content.decode("utf-8-sig"))))
+    assert rows[0][:6] == ["NAMES", "1 in", "1 out", "1 diff", "1 shift", "1 overtime"]
+    assert rows[0][-4:] == ["REMARK", "TOTAL HOURS", "TOTAL SHIFT", "TOTAL OVERTIME"]
+    by_name = {r[0]: r for r in rows[1:]}
+    col = rows[0].index(f"{d.day} diff")
+    assert 2.9 < float(by_name["Asha"][col]) < 3.1
+    assert by_name["Asha"][col + 1:col + 3] == ["0.00", by_name["Asha"][col]]  # short day: all OT
+    assert by_name["Bala"][col - 2:col + 3] == ["", "", "0.00", "0.00", "0.00"]
+    assert rows[-1][0] == "" and rows[-1][-4] == "TOTAL:"
 
 
 def test_remove_employee_deletes_face_data(client, admin):
@@ -229,3 +234,12 @@ def test_no_phone_blocks_login_without_resetting(client, admin):
     assert r.status_code == 200
     _, again = login(client, "9000000001", "secret12", "asha-phone")
     assert again["device"]["id"] == data["device"]["id"]
+
+
+def test_admin_phones_cannot_be_shared(client, admin):
+    dev = next(d for d in client.get("/admin/devices", headers=admin).json() if d["owner_is_admin"])
+    r = client.patch(f"/admin/devices/{dev['id']}", json={"is_shared": True}, headers=admin)
+    assert r.status_code == 422
+    # Turning it off is always allowed
+    assert client.patch(f"/admin/devices/{dev['id']}", json={"is_shared": False},
+                        headers=admin).status_code == 200

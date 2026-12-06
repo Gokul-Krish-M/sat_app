@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api/api_client.dart';
 import '../api/models.dart';
 import '../auth/session.dart';
+import '../auth/two_factor.dart';
 import '../clock/face_capture_screen.dart';
 import '../widgets/auth_image.dart';
 import 'employee_day_screen.dart';
@@ -110,10 +111,12 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
     try {
-      await _api.removeEmployee(u.id);
-      _load();
+      final done = await withTwoFactor(context, _api,
+          (code) => _api.removeEmployee(u.id, totp: code).then((_) => true),
+          purpose: 'Remove admin ${u.name}');
+      if (done == true) _load();
     } on ApiException catch (e) {
       _snack(e.message);
     }
@@ -124,23 +127,18 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Employees'),
-        actions: [
-          IconButton(
-            tooltip: _showInactive ? 'Hide removed' : 'Show removed',
-            icon: Icon(_showInactive ? Icons.visibility : Icons.visibility_off),
-            onPressed: () => setState(() => _showInactive = !_showInactive),
-          ),
-        ],
       ),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _addOrEdit(),
-        child: const Icon(Icons.person_add),
+        icon: const Icon(Icons.person_add),
+        label: const Text('Add employee'),
       ),
       body: FutureBuilder(
         future: _list,
         builder: (context, snap) {
           if (snap.hasError) return Center(child: Text('${snap.error}'));
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+          final removed = snap.data!.where((u) => !u.active).length;
           final users = snap.data!.where((u) => _showInactive || u.active).toList();
           return RefreshIndicator(
             onRefresh: () async {
@@ -148,8 +146,22 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
               await _list;
             },
             child: ListView(
-              padding: const EdgeInsets.only(bottom: 80),
-              children: [for (final u in users) _tile(u)],
+              padding: const EdgeInsets.only(bottom: 88),
+              children: [
+                if (removed > 0)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FilterChip(
+                        label: Text('Show removed employees ($removed)'),
+                        selected: _showInactive,
+                        onSelected: (v) => setState(() => _showInactive = v),
+                      ),
+                    ),
+                  ),
+                for (final u in users) _tile(u),
+              ],
             ),
           );
         },
@@ -163,6 +175,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
       if (u.mobile != null) u.mobile!,
       if (u.isAdmin) 'Admin',
       if (!u.hasPhone) 'No phone (login blocked)',
+      if (!u.isAdmin && u.active) u.enrolled ? 'Face enrolled' : 'Face not enrolled',
       if (!u.active) 'Removed',
     ];
     return ListTile(
@@ -170,31 +183,33 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
       leading: Avatar(_api, u.enrolled ? u.photoPath : null),
       title: Text(u.name),
       subtitle: Text(tags.join(' · ')),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+      // Every action is a labelled menu item: no icons to guess.
+      trailing: PopupMenuButton<String>(
+        tooltip: 'Actions',
         // History stays available after removal (payroll records are kept).
-        if (!u.isAdmin)
-          IconButton(
-            tooltip: 'Attendance history',
-            icon: const Icon(Icons.history),
-            onPressed: () => openEmployeeHistory(context, _api, u.id, u.name),
-          ),
-        if (u.active && !u.isAdmin)
-          IconButton(
-            tooltip: u.enrolled ? 'Re-enroll face' : 'Enroll face',
-            icon: Icon(Icons.face, color: u.enrolled ? Colors.green : Colors.orange),
-            onPressed: () => _enroll(u),
-          ),
-        if (u.active)
-          PopupMenuButton<String>(
-            onSelected: (v) => v == 'edit' ? _addOrEdit(u) : _remove(u),
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'edit', child: Text('Edit')),
-              const PopupMenuItem(value: 'remove', child: Text('Remove (left company)')),
-            ],
-          ),
-      ]),
+        enabled: u.active || !u.isAdmin,
+        onSelected: (v) => switch (v) {
+          'history' => openEmployeeHistory(context, _api, u.id, u.name),
+          'face' => _enroll(u),
+          'edit' => _addOrEdit(u),
+          _ => _remove(u),
+        },
+        itemBuilder: (_) => [
+          if (!u.isAdmin) _item('history', Icons.history, 'Attendance history'),
+          if (u.active && !u.isAdmin)
+            _item('face', Icons.face, u.enrolled ? 'Re-enroll face' : 'Enroll face'),
+          if (u.active) _item('edit', Icons.edit, 'Edit details'),
+          if (u.active) _item('remove', Icons.person_remove, 'Remove (left company)'),
+        ],
+      ),
     );
   }
+
+  PopupMenuItem<String> _item(String value, IconData icon, String label) => PopupMenuItem(
+        value: value,
+        child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]),
+      );
+
 }
 
 class _EmployeeDialog extends StatefulWidget {
@@ -227,20 +242,29 @@ class _EmployeeDialogState extends State<_EmployeeDialog> {
     final pw = _password.text.isEmpty ? null : _password.text;
     final mobile = _mobile.text.trim().isEmpty ? null : _mobile.text.trim();
     try {
-      final AppUser saved;
-      if (_editing) {
-        saved = await widget.api.updateEmployee(widget.existing!.id,
-            name: _name.text.trim(), mobile: mobile, hasPhone: _hasPhone, password: pw);
-      } else {
-        saved = await widget.api.createEmployee(
-          name: _name.text.trim(),
-          mobile: mobile,
-          hasPhone: _hasPhone,
-          password: _hasPhone ? pw : null,
-          role: _isAdmin ? 'admin' : 'employee',
-        );
-      }
-      if (mounted) Navigator.of(context).pop(saved);
+      // Creating or changing an admin asks for a Google Authenticator code (the
+      // server decides; plain employees go straight through).
+      final AppUser? saved = await withTwoFactor(
+        context,
+        widget.api,
+        (code) => _editing
+            ? widget.api.updateEmployee(widget.existing!.id,
+                name: _name.text.trim(),
+                mobile: mobile,
+                hasPhone: _hasPhone,
+                password: pw,
+                totp: code)
+            : widget.api.createEmployee(
+                name: _name.text.trim(),
+                mobile: mobile,
+                hasPhone: _hasPhone,
+                password: _hasPhone ? pw : null,
+                role: _isAdmin ? 'admin' : 'employee',
+                totp: code,
+              ),
+        purpose: _editing ? 'Change admin ${widget.existing!.name}' : 'Create admin',
+      );
+      if (saved != null && mounted) Navigator.of(context).pop(saved);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {

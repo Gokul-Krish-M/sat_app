@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
+import '../auth/two_factor.dart';
 import 'salary_models.dart';
 
 /// National holidays used for holiday pay (₹200 per holiday worked).
@@ -17,7 +18,9 @@ class _HolidaysScreenState extends State<HolidaysScreen> {
   int _year = DateTime.now().year;
   late Future<List<Holiday>> _list = widget.api.holidays(_year);
 
-  void _load() => setState(() => _list = widget.api.holidays(_year));
+  void _load() => setState(() {
+        _list = widget.api.holidays(_year);
+      });
 
   void _snack(String m) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
@@ -47,7 +50,11 @@ class _HolidaysScreenState extends State<HolidaysScreen> {
     );
     if (ok != true || name.text.trim().isEmpty) return;
     try {
-      await widget.api.addHoliday(day, name.text.trim());
+      if (!mounted) return;
+      final done = await withTwoFactor(context, widget.api,
+          (code) => widget.api.addHoliday(day, name.text.trim(), totp: code).then((_) => true),
+          purpose: 'Add holiday');
+      if (done != true) return;
       if (day.year != _year) _year = day.year;
       _load();
     } on ApiException catch (e) {
@@ -94,8 +101,13 @@ class _HolidaysScreenState extends State<HolidaysScreen> {
                       icon: const Icon(Icons.delete_outline),
                       onPressed: () async {
                         try {
-                          await widget.api.deleteHoliday(h.id);
-                          _load();
+                          final done = await withTwoFactor(
+                              context,
+                              widget.api,
+                              (code) =>
+                                  widget.api.deleteHoliday(h.id, totp: code).then((_) => true),
+                              purpose: 'Remove holiday ${h.name}');
+                          if (done == true) _load();
                         } on ApiException catch (e) {
                           _snack(e.message);
                         }

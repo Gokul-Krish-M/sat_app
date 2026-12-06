@@ -3,7 +3,7 @@ import 'package:attendance_app/salary/salary_models.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// The payroll cards must never overflow ("BOTTOM OVERFLOWED BY n PIXELS"), on a small
+/// The payroll list must never overflow ("BOTTOM OVERFLOWED BY n PIXELS"), on a small
 /// phone, with long names, at large system font sizes. Flutter tests fail on overflow.
 void main() {
   const names = [
@@ -42,14 +42,19 @@ void main() {
           home: MediaQuery(
             data: MediaQueryData(size: size, textScaler: TextScaler.linear(textScale)),
             child: Scaffold(
-                body: EmployeeCardGrid(employees: employees, onTap: (e) => tapped = e)),
+                body: PayrollList(employees: employees, onTap: (e) => tapped = e)),
           ),
         ));
         // Scroll through every card so all of them are laid out.
-        await tester.drag(find.byType(GridView), const Offset(0, -5000));
+        await tester.drag(find.byType(ListView), const Offset(0, -5000));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        await tester.drag(find.byType(GridView), const Offset(0, 5000));
+        await tester.drag(find.byType(ListView), const Offset(0, 5000));
+        await tester.pumpAndSettle();
+        // At large fonts the header can push the first row below the screen
+        await tester.scrollUntilVisible(find.text('A. Sundar Raj'), 100,
+            scrollable: find.byType(Scrollable).first);
+        await tester.ensureVisible(find.text('A. Sundar Raj'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('A. Sundar Raj'));
         expect(tapped?.name, 'A. Sundar Raj');

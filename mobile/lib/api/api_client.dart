@@ -11,7 +11,11 @@ import 'models.dart';
 class ApiException implements Exception {
   final int status;
   final String message;
-  ApiException(this.status, this.message);
+
+  /// Google Authenticator state from the server's X-2FA header, if the request
+  /// needs a code: "setup_required" / "code_required" / "invalid" / "locked".
+  final String? twoFactor;
+  ApiException(this.status, this.message, {this.twoFactor});
   @override
   String toString() => message;
 }
@@ -52,7 +56,7 @@ class ApiClient {
         final detail = jsonDecode(utf8.decode(res.bodyBytes))['detail'];
         msg = detail is String ? detail : msg;
       } catch (_) {}
-      throw ApiException(res.statusCode, msg);
+      throw ApiException(res.statusCode, msg, twoFactor: res.headers['x-2fa']);
     }
     if (res.statusCode == 204 || res.bodyBytes.isEmpty) return null;
     return jsonDecode(utf8.decode(res.bodyBytes));
@@ -61,12 +65,18 @@ class ApiClient {
   Future<dynamic> _get(String path, [Map<String, String>? q]) =>
       _send(http.get(_uri(path, q), headers: authHeaders));
 
-  Future<dynamic> _json(String method, String path, Object body) {
+  /// Header carrying a Google Authenticator code (salary / admin changes).
+  static Map<String, String> _totp(String? code) => code == null ? {} : {'X-TOTP-Code': code};
+
+  Future<dynamic> _json(String method, String path, Object body, {String? totp}) {
     final req = http.Request(method, _uri(path))
-      ..headers.addAll({...authHeaders, 'Content-Type': 'application/json'})
+      ..headers.addAll({...authHeaders, ..._totp(totp), 'Content-Type': 'application/json'})
       ..body = jsonEncode(body);
     return _send(req.send().then(http.Response.fromStream));
   }
+
+  Future<dynamic> _delete(String path, {String? totp}) =>
+      _send(http.delete(_uri(path), headers: {...authHeaders, ..._totp(totp)}));
 
   Future<dynamic> _multipart(
       String path, Map<String, String> fields, Map<String, List<Uint8List>> files) {
@@ -93,6 +103,16 @@ class ApiClient {
     });
     return (j['token'] as String, AppUser.fromJson(j['user']), AppDevice.fromJson(j['device']));
   }
+
+  /// Start linking Google Authenticator. Returns (secret, otpauth URI for the QR code).
+  /// [code] is needed only when replacing an already linked authenticator.
+  Future<(String, String)> totpSetup(String password, {String? code}) async {
+    final j = await _json('POST', '/auth/2fa/setup', {'password': password, 'code': ?code});
+    return (j['secret'] as String, j['otpauth_uri'] as String);
+  }
+
+  Future<AppUser> totpConfirm(String code) async =>
+      AppUser.fromJson(await _json('POST', '/auth/2fa/confirm', {'code': code}));
 
   Future<(AppUser, AppDevice)> me() async {
     final j = await _get('/auth/me');
@@ -158,29 +178,35 @@ class ApiClient {
       required bool hasPhone,
       String? mobile,
       String? password,
-      String role = 'employee'}) async {
+      String role = 'employee',
+      String? totp}) async {
     return AppUser.fromJson(await _json('POST', '/admin/employees', {
       'name': name,
       'mobile': ?mobile,
       'has_phone': hasPhone,
       'password': ?password,
       'role': role,
-    }));
+    }, totp: totp));
   }
 
   Future<AppUser> updateEmployee(int id,
-      {String? name, String? mobile, bool? hasPhone, String? password, bool? active}) async {
+      {String? name,
+      String? mobile,
+      bool? hasPhone,
+      String? password,
+      bool? active,
+      String? totp}) async {
     return AppUser.fromJson(await _json('PATCH', '/admin/employees/$id', {
       'name': ?name,
       'mobile': ?mobile,
       'has_phone': ?hasPhone,
       'password': ?password,
       'active': ?active,
-    }));
+    }, totp: totp));
   }
 
-  Future<void> removeEmployee(int id) =>
-      _send(http.delete(_uri('/admin/employees/$id'), headers: authHeaders));
+  Future<void> removeEmployee(int id, {String? totp}) =>
+      _delete('/admin/employees/$id', totp: totp);
 
   Future<AppUser> enroll(int id, List<Uint8List> photos) async =>
       AppUser.fromJson(await _multipart('/admin/employees/$id/enroll', {}, {'photos': photos}));
@@ -214,9 +240,10 @@ class ApiClient {
           .map((e) => SalaryEmployee.fromJson(e))
           .toList();
 
-  Future<SalaryConfig> setSalaryConfig(int userId, Map<String, Object> body) async =>
+  Future<SalaryConfig> setSalaryConfig(int userId, Map<String, Object> body,
+          {String? totp}) async =>
       SalaryConfig.fromJson(
-          await _json('PUT', '/admin/salary/employees/$userId/config', body));
+          await _json('PUT', '/admin/salary/employees/$userId/config', body, totp: totp));
 
   Future<SalarySlip> salarySlip(int userId, int year, int month) async =>
       SalarySlip.fromJson(await _get('/admin/salary/$userId/$year/$month'));
@@ -226,31 +253,33 @@ class ApiClient {
       SalarySlip.fromJson(await _json(
           'POST', '/admin/salary/$userId/$year/$month/calculate', {'overrides': overrides}));
 
-  Future<SalarySlip> saveSalaryDraft(int userId, int year, int month, Map overrides) async =>
-      SalarySlip.fromJson(
-          await _json('PUT', '/admin/salary/$userId/$year/$month', {'overrides': overrides}));
-
-  Future<SalarySlip> finalizeSalary(int userId, int year, int month, Map overrides) async =>
+  Future<SalarySlip> saveSalaryDraft(int userId, int year, int month, Map overrides,
+          {String? totp}) async =>
       SalarySlip.fromJson(await _json(
-          'POST', '/admin/salary/$userId/$year/$month/finalize', {'overrides': overrides}));
+          'PUT', '/admin/salary/$userId/$year/$month', {'overrides': overrides}, totp: totp));
+
+  Future<SalarySlip> finalizeSalary(int userId, int year, int month, Map overrides,
+          {String? totp}) async =>
+      SalarySlip.fromJson(await _json(
+          'POST', '/admin/salary/$userId/$year/$month/finalize', {'overrides': overrides},
+          totp: totp));
 
   Future<List<Holiday>> holidays(int year) async =>
       (await _get('/admin/salary/holidays', {'year': '$year'}) as List)
           .map((h) => Holiday.fromJson(h))
           .toList();
 
-  Future<void> addHoliday(DateTime day, String name) =>
-      _json('POST', '/admin/salary/holidays', {'day': _ymd.format(day), 'name': name});
+  Future<void> addHoliday(DateTime day, String name, {String? totp}) =>
+      _json('POST', '/admin/salary/holidays', {'day': _ymd.format(day), 'name': name},
+          totp: totp);
 
-  Future<void> deleteHoliday(int id) =>
-      _send(http.delete(_uri('/admin/salary/holidays/$id'), headers: authHeaders));
+  Future<void> deleteHoliday(int id, {String? totp}) =>
+      _delete('/admin/salary/holidays/$id', totp: totp);
 
-  /// Returns (filename, bytes) of the CSV report.
-  Future<(String, Uint8List)> attendanceCsv(DateTime from, DateTime to) async {
+  /// Returns (filename, bytes) of one month's attendance sheet (register layout).
+  Future<(String, Uint8List)> attendanceCsv(int year, int month) async {
     final res = await http
-        .get(
-            _uri('/admin/reports/attendance.csv',
-                {'from': _ymd.format(from), 'to': _ymd.format(to)}),
+        .get(_uri('/admin/reports/attendance.csv', {'year': '$year', 'month': '$month'}),
             headers: authHeaders)
         .timeout(const Duration(seconds: 60));
     _decode(res.statusCode >= 400 ? res : http.Response('', 204));
@@ -259,5 +288,25 @@ class ApiClient {
             ?.group(1) ??
         'attendance.csv';
     return (name, res.bodyBytes);
+  }
+
+  /// Preview (apply: false) or import a month of attendance from a CSV sheet.
+  /// fixes: [{row, day, in, out}] times typed in the app, replacing those days' cells.
+  Future<ImportResult> importAttendance(int year, int month, Uint8List csv, String filename,
+      {bool apply = false,
+      bool createMissing = false,
+      List<Map<String, Object>> fixes = const [],
+      String? totp}) async {
+    final req = http.MultipartRequest('POST', _uri('/admin/reports/attendance-import'))
+      ..headers.addAll({...authHeaders, ..._totp(totp)})
+      ..fields.addAll({
+        'year': '$year',
+        'month': '$month',
+        'apply': '$apply',
+        'create_missing': '$createMissing',
+        'fixes': jsonEncode(fixes),
+      })
+      ..files.add(http.MultipartFile.fromBytes('file', csv, filename: filename));
+    return ImportResult.fromJson(await _send(req.send().then(http.Response.fromStream)));
   }
 }

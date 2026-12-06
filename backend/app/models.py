@@ -66,6 +66,15 @@ class User(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     # Bumped on password change / deactivation: every token issued before is invalid.
     token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Google Authenticator (admins only, see core/totp.py). The pending secret is the
+    # one being set up, until the admin confirms it with a first code.
+    totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    totp_pending_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Time step of the last accepted code: a code can't be used twice.
+    # Salary changes need no new code until this time, from this phone only.
+    totp_verified_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    totp_verified_device: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    totp_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
     consent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -173,7 +182,10 @@ class SalaryConfig(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True)
-    daily_wage: Mapped[Decimal] = mapped_column(RATE)  # per 8-hour shift
+    daily_wage: Mapped[Decimal] = mapped_column(RATE)  # per shift (shift_hours long)
+    # Hours that make one shift for this employee; worked time above it is overtime.
+    shift_hours: Mapped[Decimal] = mapped_column(HOURS, default=Decimal("8"),
+                                                 server_default="8.00")
     transport: Mapped[Decimal] = mapped_column(MONEY)  # per month
     ot_rate: Mapped[Decimal] = mapped_column(RATE)  # per overtime hour
     sunday_rate: Mapped[Decimal] = mapped_column(RATE, default=Decimal("200"))

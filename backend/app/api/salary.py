@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import totp
 from app.core.locks import named_lock
 from app.core.security import Session_, require_admin
 from app.db import get_db
@@ -40,6 +41,7 @@ class ConfigIn(BaseModel):
     daily_wage: Any
     transport: Any
     ot_rate: Any
+    shift_hours: Any = "8"
     sunday_rate: Any = "200"
     holiday_rate: Any = "200"
     sunday_eligible: bool = True
@@ -48,6 +50,7 @@ class ConfigIn(BaseModel):
 
 class ConfigOut(BaseModel):
     daily_wage: str
+    shift_hours: str
     transport: str
     ot_rate: str
     sunday_rate: str
@@ -152,14 +155,18 @@ def salary_employees(db: Session = Depends(get_db)):
 def set_config(
     user_id: int,
     body: ConfigIn,
+    code: totp.TotpCode = None,
     sess: Session_ = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Change one employee's rates. Other employees and finalized slips are unaffected;
-    the new version is recorded in the rate history."""
+    """Change one employee's rates (or put them on the payroll: the first rates).
+    Other employees and finalized slips are unaffected; the new version is recorded
+    in the rate history. Needs a Google Authenticator code."""
+    totp.enforce(db, sess.user, code, grace_device=sess.device.id)
     _employee(db, user_id)
     values = {
         "daily_wage": sal.parse_value(body.daily_wage, 3, sal.MAX_RATE, "Daily wage"),
+        "shift_hours": sal.parse_value(body.shift_hours, 2, sal.MAX_SHIFT_HOURS, "Shift hours"),
         "transport": sal.parse_value(body.transport, 2, sal.MAX_TRANSPORT, "Transport"),
         "ot_rate": sal.parse_value(body.ot_rate, 3, sal.MAX_RATE, "OT rate"),
         "sunday_rate": sal.parse_value(body.sunday_rate, 3, sal.MAX_RATE, "Sunday rate"),
@@ -167,6 +174,9 @@ def set_config(
         "sunday_eligible": body.sunday_eligible,
         "holiday_eligible": body.holiday_eligible,
     }
+    if values["shift_hours"] < sal.MIN_SHIFT_HOURS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            f"Shift hours: at least {sal.MIN_SHIFT_HOURS}")
     c = db.scalar(select(SalaryConfig).where(SalaryConfig.user_id == user_id))
     if c is None:
         c = SalaryConfig(user_id=user_id)
@@ -207,7 +217,9 @@ def list_holidays(year: int | None = None, db: Session = Depends(get_db)):
 
 
 @router.post("/holidays", response_model=HolidayOut, status_code=201)
-def add_holiday(body: HolidayIn, db: Session = Depends(get_db)):
+def add_holiday(body: HolidayIn, code: totp.TotpCode = None,
+                sess: Session_ = Depends(require_admin), db: Session = Depends(get_db)):
+    totp.enforce(db, sess.user, code, grace_device=sess.device.id)
     if db.scalar(select(Holiday).where(Holiday.day == body.day)):
         raise HTTPException(status.HTTP_409_CONFLICT, "A holiday is already set on that date")
     h = Holiday(day=body.day, name=body.name.strip())
@@ -217,7 +229,9 @@ def add_holiday(body: HolidayIn, db: Session = Depends(get_db)):
 
 
 @router.delete("/holidays/{holiday_id}", status_code=204)
-def delete_holiday(holiday_id: int, db: Session = Depends(get_db)):
+def delete_holiday(holiday_id: int, code: totp.TotpCode = None,
+                   sess: Session_ = Depends(require_admin), db: Session = Depends(get_db)):
+    totp.enforce(db, sess.user, code, grace_device=sess.device.id)
     h = db.get(Holiday, holiday_id)
     if not h:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Holiday not found")
@@ -321,15 +335,19 @@ def calculate_slip(user_id: int, year: int, month: int, body: OverridesIn = Body
 
 @router.put("/{user_id}/{year}/{month}", response_model=SlipOut)
 def save_draft(user_id: int, year: int, month: int, body: OverridesIn = Body(...),
+               code: totp.TotpCode = None,
                sess: Session_ = Depends(require_admin), db: Session = Depends(get_db)):
+    totp.enforce(db, sess.user, code, grace_device=sess.device.id)
     return _save(db, sess, user_id, year, month, body.overrides, finalize=False)
 
 
 @router.post("/{user_id}/{year}/{month}/finalize", response_model=SlipOut)
 def finalize(user_id: int, year: int, month: int, body: OverridesIn = Body(...),
+             code: totp.TotpCode = None,
              sess: Session_ = Depends(require_admin), db: Session = Depends(get_db)):
     """Save and lock the slip: rates and attendance are frozen into it, so later rate
     or attendance changes never alter a finalized salary."""
+    totp.enforce(db, sess.user, code, grace_device=sess.device.id)
     return _save(db, sess, user_id, year, month, body.overrides, finalize=True)
 
 

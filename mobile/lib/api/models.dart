@@ -10,6 +10,7 @@ class AppUser {
   final bool active;
   final bool enrolled;
   final bool hasPassword;
+  final bool totpEnabled; // Google Authenticator linked (admins)
 
   AppUser.fromJson(Map<String, dynamic> j)
       : id = j['id'],
@@ -20,7 +21,8 @@ class AppUser {
         hasPhone = j['has_phone'],
         active = j['active'],
         enrolled = j['enrolled'] ?? false,
-        hasPassword = j['has_password'] ?? false;
+        hasPassword = j['has_password'] ?? false,
+        totpEnabled = j['totp_enabled'] ?? false;
 
   bool get isAdmin => role == 'admin';
   String get photoPath => '/users/$id/photo';
@@ -215,4 +217,72 @@ class DaySummary {
         totalHours = _num(j['total_hours']) ?? 0,
         overtimeHours = _num(j['overtime_hours']) ?? 0,
         rows = (j['rows'] as List).map((r) => DayRow.fromJson(r)).toList();
+}
+
+/// A day of an import that can be fixed in the app: the file's cells and the problem.
+class ImportIssue {
+  final int day;
+  final String inTime;
+  final String outTime;
+  final String diff;
+  final String message;
+
+  ImportIssue.fromJson(Map<String, dynamic> j)
+      : day = j['day'],
+        inTime = j['in_time'],
+        outTime = j['out_time'],
+        diff = j['diff'],
+        message = j['message'];
+}
+
+/// One employee row of an attendance CSV import (preview or result).
+class ImportRow {
+  /// Position among the employee rows of the file (addresses fixes).
+  final int index;
+  final String name;
+
+  /// matched / new / not_found / ambiguous / duplicate
+  final String status;
+  final String? empCode;
+  final int days;
+  final String hours;
+  final int shifts;
+  final String overtime;
+  final List<String> warnings;
+  final List<ImportIssue> issues;
+
+  /// Days whose times were typed in the app.
+  final List<int> fixed;
+
+  ImportRow.fromJson(Map<String, dynamic> j)
+      : index = j['index'],
+        name = j['name'],
+        status = j['status'],
+        empCode = j['emp_code'],
+        days = j['days'],
+        hours = j['hours'],
+        shifts = j['shifts'],
+        overtime = j['overtime'],
+        warnings = List<String>.from(j['warnings']),
+        issues = (j['issues'] as List).map((i) => ImportIssue.fromJson(i)).toList(),
+        fixed = List<int>.from(j['fixed']);
+
+  bool get imported => status == 'matched' || status == 'new';
+}
+
+class ImportResult {
+  final int year;
+  final int month;
+  final bool applied;
+  final int days;
+  final List<ImportRow> rows;
+  final List<String> warnings;
+
+  ImportResult.fromJson(Map<String, dynamic> j)
+      : year = j['year'],
+        month = j['month'],
+        applied = j['applied'],
+        days = j['days'],
+        rows = (j['rows'] as List).map((r) => ImportRow.fromJson(r)).toList(),
+        warnings = List<String>.from(j['warnings']);
 }

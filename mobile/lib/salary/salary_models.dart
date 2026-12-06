@@ -1,11 +1,12 @@
 DateTime? _dt(dynamic v) => v == null ? null : DateTime.parse(v as String).toLocal();
 
 class SalaryConfig {
-  final String dailyWage, transport, otRate, sundayRate, holidayRate;
+  final String dailyWage, shiftHours, transport, otRate, sundayRate, holidayRate;
   final bool sundayEligible, holidayEligible;
 
   SalaryConfig.fromJson(Map<String, dynamic> j)
       : dailyWage = j['daily_wage'],
+        shiftHours = j['shift_hours'] ?? '8',
         transport = j['transport'],
         otRate = j['ot_rate'],
         sundayRate = j['sunday_rate'],

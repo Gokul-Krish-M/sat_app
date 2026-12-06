@@ -23,7 +23,7 @@ class _AdminHomeState extends State<AdminHome> {
       DashboardScreen(session: widget.session),
       EmployeesScreen(session: widget.session),
       DevicesScreen(session: widget.session),
-      SalaryHome(session: widget.session),
+      SalaryHome(session: widget.session, visible: _tab == 3),
     ];
     return Scaffold(
       body: IndexedStack(index: _tab, children: pages),

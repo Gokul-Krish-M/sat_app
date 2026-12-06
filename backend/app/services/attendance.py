@@ -3,11 +3,11 @@
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import AttendanceEvent, EventStatus, EventType, Role, User, utcnow
+from app.models import AttendanceEvent, EventStatus, EventType, Role, SalaryConfig, User, utcnow
 
 
 def to_local(ts: datetime) -> datetime:
@@ -130,8 +130,8 @@ class DayRow:
     in_time: datetime | None  # local time: first IN of the day
     out_time: datetime | None  # local time: last OUT of the day
     hours: float | None  # total worked (sum of IN->OUT pairs, breaks excluded)
-    regular_hours: float | None  # min(hours, REGULAR_HOURS_PER_DAY)
-    overtime_hours: float | None  # hours above REGULAR_HOURS_PER_DAY
+    regular_hours: float | None  # min(hours, the employee's shift hours)
+    overtime_hours: float | None  # hours above the employee's shift hours
     status: str  # present / absent / still_in
     in_device_owner: str
     out_device_owner: str
@@ -139,15 +139,30 @@ class DayRow:
     out_via_other_phone: bool
 
 
-def split_hours(hours: float | None) -> tuple[float | None, float | None]:
+def shift_hours_by_user(db: Session, user_ids: list[int] | None = None) -> dict[int, float]:
+    """Shift length per employee, from their salary rates. Employees not on the payroll
+    are missing: use regular_hours_for() to get the default for them."""
+    q = select(SalaryConfig.user_id, SalaryConfig.shift_hours)
+    if user_ids is not None:
+        q = q.where(SalaryConfig.user_id.in_(user_ids))
+    return {uid: float(h) for uid, h in db.execute(q)}
+
+
+def regular_hours_for(db: Session, user_id: int) -> float:
+    return shift_hours_by_user(db, [user_id]).get(user_id, get_settings().regular_hours_per_day)
+
+
+def split_hours(hours: float | None, regular_cap: float | None = None
+                ) -> tuple[float | None, float | None]:
     """Total worked hours -> (regular, overtime)."""
     if hours is None:
         return None, None
-    regular_cap = get_settings().regular_hours_per_day
+    if regular_cap is None:
+        regular_cap = get_settings().regular_hours_per_day
     return round(min(hours, regular_cap), 2), round(max(hours - regular_cap, 0.0), 2)
 
 
-def _day_row(u: User, day: date, shifts: list[Shift]) -> DayRow:
+def _day_row(u: User, day: date, shifts: list[Shift], regular_cap: float | None = None) -> DayRow:
     first_in = shifts[0].in_ev if shifts else None
     last_out = shifts[-1].out_ev if shifts else None
     if not shifts:
@@ -159,7 +174,7 @@ def _day_row(u: User, day: date, shifts: list[Shift]) -> DayRow:
     hours = None
     if status == "present":
         hours = round(sum(sh.seconds for sh in shifts) / 3600, 2)
-    regular, overtime = split_hours(hours)
+    regular, overtime = split_hours(hours, regular_cap)
     return DayRow(
         day=day,
         user_id=u.id,
@@ -203,19 +218,26 @@ def summarize_day(db: Session, day: date) -> list[DayRow]:
         )
     )
     by_user = shifts_by_day(db, day, day)
-    return [_day_row(u, day, by_user.get(u.id, {}).get(day, [])) for u in users]
+    caps = shift_hours_by_user(db)
+    return [_day_row(u, day, by_user.get(u.id, {}).get(day, []), caps.get(u.id)) for u in users]
 
 
 def user_history(db: Session, user: User, first: date, last: date) -> list[DayRow]:
     """One row per day for one employee, newest first. Days before the employee was
-    created and days after today are left out (they are not 'absent')."""
+    created (or their first attendance, if imported from earlier) and days after today
+    are left out (they are not 'absent')."""
     joined = to_local(user.created_at).date() if user.created_at else first
+    earliest = db.scalar(select(func.min(AttendanceEvent.ts)).where(
+        AttendanceEvent.user_id == user.id, AttendanceEvent.status == EventStatus.ACCEPTED))
+    if earliest is not None:
+        joined = min(joined, to_local(earliest).date())
     first, last = max(first, joined), min(last, local_today())
     if last < first:
         return []
     by_day = shifts_by_day(db, first, last, user.id).get(user.id, {})
+    cap = regular_hours_for(db, user.id)
     rows, day = [], last
     while day >= first:
-        rows.append(_day_row(user, day, by_day.get(day, [])))
+        rows.append(_day_row(user, day, by_day.get(day, []), cap))
         day -= timedelta(days=1)
     return rows

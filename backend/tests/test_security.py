@@ -566,10 +566,10 @@ def test_csv_formula_injection_is_neutralised(client, admin):
                   enroll_face=False)
     from app.services.attendance import local_today
 
-    d = local_today().isoformat()
-    text = client.get(f"/admin/reports/attendance.csv?from={d}&to={d}",
+    d = local_today()
+    text = client.get(f"/admin/reports/attendance.csv?year={d.year}&month={d.month}",
                       headers=admin).content.decode("utf-8-sig")
-    assert ",\"'=HYPERLINK" in text  # leading apostrophe: Excel shows text, never runs it
+    assert "\n\"'=HYPERLINK" in text  # leading apostrophe: Excel shows text, never runs it
 
 
 def test_removed_employee_selfie_encodings_are_erased(client, admin, asha, action):

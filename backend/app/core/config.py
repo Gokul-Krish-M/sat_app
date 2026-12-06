@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     login_fail_limit_mobile: int = 5
     login_fail_limit_ip: int = 20
     login_fail_window_minutes: int = 15
+    # After a correct Google Authenticator code, salary changes from the same phone need
+    # no new code for this long (0: ask every time).
+    totp_grace_minutes: int = 15
 
     @model_validator(mode="after")
     def _check_secret(self) -> "Settings":

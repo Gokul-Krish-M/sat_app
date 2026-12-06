@@ -19,6 +19,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from PIL import Image  # noqa: E402
 
+from app.core import totp  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.face import engine as face_engine  # noqa: E402
@@ -98,6 +99,19 @@ def face_bytes(token: str) -> bytes:
 
 def face(token: str) -> tuple[str, bytes, str]:
     return ("f.jpg", face_bytes(token), "image/jpeg")
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_2fa: run with the real Google Authenticator check (see test_totp.py)")
+
+
+@pytest.fixture(autouse=True)
+def _skip_2fa(request, monkeypatch):
+    """Most API tests are about salary/admin logic, not 2FA: accept every request
+    there. Tests marked ``real_2fa`` (test_totp.py) exercise the real check."""
+    if "real_2fa" not in request.keywords:
+        monkeypatch.setattr(totp, "enforce", lambda *a, **k: None)
 
 
 @pytest.fixture(autouse=True)

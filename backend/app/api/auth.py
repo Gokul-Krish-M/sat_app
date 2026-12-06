@@ -12,11 +12,13 @@ from app.core.security import (
     can_log_in,
     create_token,
     current_session,
+    require_admin,
     verify_password,
 )
+from app.core import totp
 from app.db import get_db
 from app.models import Device, LoginFailure, Role, User, utcnow
-from app.schemas import LoginIn, LoginOut
+from app.schemas import LoginIn, LoginOut, TotpCodeIn, TotpSetupIn, TotpSetupOut, UserOut
 from app.services import media
 from app.services.employees import normalize_mobile
 
@@ -99,6 +101,57 @@ def me(sess: Session_ = Depends(current_session)) -> LoginOut:
     return LoginOut(
         token="", user=user_out(sess.user), device=device_out(sess.device)
     )
+
+
+# ---------------------------------------------------------------- Google Authenticator
+
+
+@router.post("/auth/2fa/setup", response_model=TotpSetupOut)
+def totp_setup(
+    body: TotpSetupIn, sess: Session_ = Depends(require_admin), db: Session = Depends(get_db)
+) -> TotpSetupOut:
+    """Start linking an authenticator app: returns a new secret (shown as a QR code).
+    It becomes active only after /auth/2fa/confirm with a first code. Replacing an
+    already linked authenticator also needs a code from the old one."""
+    user = sess.user
+    totp.check_rate(db, user)
+    if not verify_password(body.password, user.password_hash):
+        totp.record_failure(db, user)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Wrong password")
+    if user.totp_secret:
+        totp.enforce(db, user, body.code)
+    secret = totp.new_secret()
+    user.totp_pending_secret = secret
+    db.commit()
+    account = f"{user.name} ({user.mobile})" if user.mobile else user.name
+    return TotpSetupOut(secret=secret, otpauth_uri=totp.otpauth_uri(secret, account))
+
+
+@router.post("/auth/2fa/confirm", response_model=UserOut)
+def totp_confirm(
+    body: TotpCodeIn, sess: Session_ = Depends(require_admin), db: Session = Depends(get_db)
+) -> UserOut:
+    """Finish linking: the first code from the app proves it was set up correctly."""
+    user = sess.user
+    if not user.totp_pending_secret:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Start the Google Authenticator setup first")
+    totp.check_rate(db, user)
+    step = totp.matching_step(user.totp_pending_secret, body.code)
+    if step is None:
+        totp.record_failure(db, user)
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Wrong code. Check the phone's time is automatic, and enter the current code.",
+            headers={totp.HEADER: "invalid"},
+        )
+    user.totp_secret = user.totp_pending_secret
+    user.totp_pending_secret = None
+    # The linking code may confirm one change right away (the app retries the change
+    # the admin was making with it), so they needn't wait for the next code. Then it's used.
+    user.totp_last_step = step - 1
+    totp.clear_failures(db, user)
+    db.commit()
+    return user_out(user)
 
 
 @router.get("/users/{user_id}/photo", response_class=FileResponse)

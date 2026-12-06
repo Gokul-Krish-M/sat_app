@@ -2,8 +2,9 @@
 
 Day rules (per employee, per working day = the local day of the clock-in):
 * worked hours = sum of completed IN->OUT shifts (overnight shifts included);
-* worked >= 8 h  -> 1 shift, overtime = worked - 8;
-* worked <  8 h  -> 0 shifts, overtime = worked (the whole time is paid as overtime).
+* worked >= shift hours -> 1 shift, overtime = worked - shift hours;
+* worked <  shift hours -> 0 shifts, overtime = worked (the whole time is paid as overtime).
+Shift hours are set per employee with the salary rates (default 8).
 
 Month: basic = shifts x daily wage; transport = monthly allowance;
 national holidays / Sundays = days worked on them x 200 (only for eligible employees);
@@ -26,14 +27,15 @@ from app.core.locks import named_lock
 from app.models import Holiday, MonthlyAttendance, SalaryConfig, User, WorkDay, utcnow
 from app.services.attendance import local_today, shifts_by_day
 
-SHIFT_HOURS = Decimal("8")
+SHIFT_HOURS = Decimal("8")  # default shift length
+MIN_SHIFT_HOURS, MAX_SHIFT_HOURS = Decimal("1"), Decimal("24")
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
 MILLI = Decimal("0.001")
 
 # (key, label on the slip)
 LINES = [
-    ("days", "No. of Days / Per Day"),
+    ("days", "Basic Pay"),
     ("transport", "Transport"),
     ("holidays", "National Holidays"),
     ("sundays", "Sundays"),
@@ -53,11 +55,17 @@ def money(x: Decimal) -> Decimal:
     return x.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def day_figures(worked_hours: Decimal) -> tuple[int, Decimal]:
+def day_figures(worked_hours: Decimal, shift_hours: Decimal = SHIFT_HOURS) -> tuple[int, Decimal]:
     """(shifts, overtime hours) for one day's worked hours."""
-    if worked_hours >= SHIFT_HOURS:
-        return 1, worked_hours - SHIFT_HOURS
+    if worked_hours >= shift_hours:
+        return 1, worked_hours - shift_hours
     return 0, worked_hours
+
+
+def shift_hours_of(db: Session, user_id: int) -> Decimal:
+    """The employee's shift length (default 8 h when not on the payroll yet)."""
+    v = db.scalar(select(SalaryConfig.shift_hours).where(SalaryConfig.user_id == user_id))
+    return Decimal(v) if v is not None else SHIFT_HOURS
 
 
 # ---------------------------------------------------------------- attendance
@@ -86,6 +94,7 @@ def refresh_month(db: Session, user: User, year: int, month: int) -> MonthData:
     first, last = month_range(year, month)
     holidays = holidays_between(db, first, last)
     shifts = shifts_by_day(db, first, last, user.id).get(user.id, {})
+    shift_hours = shift_hours_of(db, user.id)
     with named_lock(db, f"salary:{user.id}"):
         db.execute(delete(WorkDay).where(
             WorkDay.user_id == user.id, WorkDay.day >= first, WorkDay.day <= last))
@@ -94,7 +103,7 @@ def refresh_month(db: Session, user: User, year: int, month: int) -> MonthData:
             day_shifts = shifts[day]
             seconds = sum(sh.seconds for sh in day_shifts)
             hours = (Decimal(seconds) / Decimal(3600)).quantize(CENT, rounding=ROUND_HALF_UP)
-            n_shifts, ot = day_figures(hours)
+            n_shifts, ot = day_figures(hours, shift_hours)
             closed = [sh for sh in day_shifts if sh.out_ev is not None]
             rows.append(WorkDay(
                 user_id=user.id,
@@ -143,6 +152,8 @@ def config_values(c: SalaryConfig) -> dict:
 
     return {
         "daily_wage": r(c.daily_wage),
+        "shift_hours": str(Decimal(c.shift_hours if c.shift_hours is not None else SHIFT_HOURS)
+                           .quantize(CENT)),
         "transport": str(Decimal(c.transport).quantize(CENT)),
         "ot_rate": r(c.ot_rate),
         "sunday_rate": r(c.sunday_rate),

@@ -12,7 +12,7 @@ from app.db import SessionLocal
 from app.main import app
 from app.models import AttendanceEvent, EventType, SalaryAdjustment, User
 from app.services import salary as sal
-from app.services.attendance import next_event_type
+from app.services.attendance import local_today, next_event_type
 from scripts.seed_salary import EMPLOYEES, seed
 from tests.conftest import PASSWORD, login, make_employee
 
@@ -346,3 +346,56 @@ def test_clock_out_after_midnight_is_an_out(client, payroll):
         db.query(AttendanceEvent).update({AttendanceEvent.ts: now - timedelta(hours=30)})
         db.commit()
         assert next_event_type(db, k) == EventType.IN  # forgotten clock-out: new shift
+
+
+# ---------------------------------------------------------------- shift hours
+
+
+def test_day_rule_with_a_longer_shift():
+    ten = Decimal("10")
+    assert sal.day_figures(Decimal("9.5"), ten) == (0, Decimal("9.5"))
+    assert sal.day_figures(Decimal("10"), ten) == (1, Decimal("0"))
+    assert sal.day_figures(Decimal("12"), ten) == (1, Decimal("2"))
+
+
+def test_shift_hours_per_employee_drive_shifts_overtime_and_history(client, payroll):
+    sundar, ramesh = uid("A. Sundar Raj"), uid("Ramesh")
+    cfg = client.get("/admin/salary/employees", headers=payroll).json()
+    assert {e["config"]["shift_hours"] for e in cfg} == {"8.00"}  # default for everyone
+
+    rates = next(e["config"] for e in cfg if e["user_id"] == sundar)
+    r = client.put(f"/admin/salary/employees/{sundar}/config", headers=payroll,
+                   json={**rates, "shift_hours": "10"})
+    assert r.status_code == 200 and r.json()["shift_hours"] == "10.00"
+
+    jan_month(sundar)
+    jan_month(ramesh)
+    s = client.get(f"/admin/salary/{sundar}/2026/1", headers=payroll).json()
+    assert s["config"]["shift_hours"] == "10.00"
+    days = {d["day"]: d for d in s["days"]}
+    # 9.5 h is now under a shift: all overtime. 9 h overnight too.
+    assert (days["2026-01-05"]["shifts"], Decimal(days["2026-01-05"]["overtime_hours"])) \
+        == (0, Decimal("9.5"))
+    assert days["2026-01-07"]["shifts"] == 0
+    # Others keep 8 h
+    o = client.get(f"/admin/salary/{ramesh}/2026/1", headers=payroll).json()
+    assert o["summary"]["shifts"] == 5
+
+    # Attendance history splits regular / overtime at the same shift length
+    # (history starts on the day the employee was created: today in tests)
+    today = local_today()
+    add(sundar, ("IN", today, 0, 0), ("OUT", today, 9, 30))
+    h = client.get(f"/admin/attendance/{sundar}/history?from={today}&to={today}",
+                   headers=payroll).json()
+    assert h["regular_hours_per_day"] == 10
+    assert (h["days"][0]["regular_hours"], h["days"][0]["overtime_hours"]) == (9.5, 0)
+
+
+@pytest.mark.parametrize("bad", ["0", "0.5", "25", "8.555", "abc"])
+def test_invalid_shift_hours_rejected(client, payroll, bad):
+    sundar = uid("A. Sundar Raj")
+    rates = next(e["config"] for e in client.get("/admin/salary/employees", headers=payroll).json()
+                 if e["user_id"] == sundar)
+    r = client.put(f"/admin/salary/employees/{sundar}/config", headers=payroll,
+                   json={**rates, "shift_hours": bad})
+    assert r.status_code == 422, r.text

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models import Device, Role, User
 from app.schemas import DeviceOut, HistoryDayOut, HistoryOut, UserOut
-from app.services.attendance import local_today, user_history
+from app.services.attendance import local_today, regular_hours_for, user_history
 
 MAX_HISTORY_DAYS = 366
 
@@ -15,6 +15,7 @@ def user_out(u: User) -> UserOut:
     out = UserOut.model_validate(u)
     out.enrolled = bool(u.encodings)
     out.has_password = bool(u.password_hash)
+    out.totp_enabled = bool(u.totp_secret)
     return out
 
 
@@ -50,7 +51,7 @@ def history_out(db: Session, user: User, from_: date, to: date) -> HistoryOut:
         name=user.name,
         from_date=from_,
         to_date=to,
-        regular_hours_per_day=get_settings().regular_hours_per_day,
+        regular_hours_per_day=regular_hours_for(db, user.id),
         days_present=sum(r.status != "absent" for r in rows),
         days_absent=sum(r.status == "absent" for r in rows),
         total_hours=round(sum(r.hours for r in worked), 2),

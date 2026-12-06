@@ -36,6 +36,23 @@ class UserOut(BaseModel):
     active: bool
     enrolled: bool = False
     has_password: bool = False
+    # Google Authenticator linked (admins): needed for salary and admin changes.
+    totp_enabled: bool = False
+
+
+class TotpSetupIn(BaseModel):
+    password: str = Field(max_length=128)
+    # Required only when replacing an already linked authenticator.
+    code: str | None = Field(default=None, max_length=16)
+
+
+class TotpSetupOut(BaseModel):
+    secret: str  # for typing into the authenticator by hand
+    otpauth_uri: str  # for the QR code
+
+
+class TotpCodeIn(BaseModel):
+    code: str = Field(max_length=16)
 
 
 class LoginOut(BaseModel):

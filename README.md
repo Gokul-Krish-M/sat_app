@@ -43,6 +43,18 @@ cp .env.example .env        # set DATABASE_URL password and a long random JWT_SE
 # Admin created before mobile login? Give it a number:
 .venv/bin/python -m scripts.set_mobile ADMIN01 9876543210
 ```
+`create_admin` is only for the **first** admin. Further admins are created in the app
+(Employees → **Add employee** → Admin), confirmed with a Google Authenticator code.
+Admin lost the phone with Google Authenticator? Unlink it, then they relink it in the app:
+```bash
+.venv/bin/python -m scripts.reset_2fa ADMIN01
+```
+Test data (local only): made-up attendance for an employee, from the 1st of last month to
+yesterday (marked "fake data"; `--clear` removes exactly those events):
+```bash
+.venv/bin/python -m scripts.fake_attendance EMP001          # or: EMP001 2026-11-01 2026-11-30
+.venv/bin/python -m scripts.fake_attendance EMP001 --clear
+```
 
 ### 4. Run
 ```bash
@@ -120,11 +132,41 @@ flutter build apk --release --dart-define=API_URL=https://attendance.example.com
   The last active admin cannot be deactivated.
 * **Shared phones.** Admin → Phones → switch **Shared** on. That phone then shows
   **Clock in someone else**, which lists only staff marked "no phone". The face is still
-  matched against the selected person. The dashboard and CSV show which phone
+  matched against the selected person. The dashboard shows which phone
   was used, for example "via Asha's phone". Shared phones only see a small thumbnail of each
   person's enrollment photo (full photos are admin-only).
-* **Admin.** Attendance tab: Today / Yesterday / any date, and ⬇ to export a CSV for a date range.
+* **Admin.** Attendance tab: Today / Yesterday / any date.
   Employees tab: add, enroll a face, edit, or remove. Removing someone deletes their face data and
   keeps their attendance history.
+* **Attendance sheet (CSV).** Attendance tab → menu (⋮):
+  * **Download attendance (CSV)**: one month in the register layout. There is one row per
+    employee: `NAMES`, then `1 in, 1 out, 1 diff, 1 shift, 1 overtime` for each day, then
+    `REMARK, TOTAL HOURS, TOTAL SHIFT, TOTAL OVERTIME`. A last row marks Sundays and
+    holidays and holds the grand totals. `diff` is hours worked as a decimal (10:55 am to 9:30 pm = 10.58).
+    `shift` is 1 when diff reaches the employee's shift hours, and `overtime` is the rest (all of a short day).
+  * **Import attendance (CSV)**: pick the month and a file in the same layout. You see a preview first and
+    nothing is saved until you tap **Import**, which needs the Google Authenticator code.
+    * **Names:** matched ignoring case, spaces and dots. An employee number (EMP001) also works.
+      Unknown names are skipped, or added as employees without a phone if you turn that on.
+    * **Times:** `7:00 pm`, `19:00` and `07:00` all work. Out before in means the next morning.
+      When a time has no am/pm, `diff` decides between 7:00 and 19:00.
+    * **Recalculated:** shift and overtime are recalculated from the times.
+    * **Skipped, with a note:** a day with hours but no times, a day that already has app check-ins, and today or later.
+    * **Fixing a flagged day:** a day with missing, unreadable or mismatching times has a **Fix** button in the preview.
+      Pick the right in/out times, or mark the day **Absent**. The fix is used for this import only; the file isn't changed.
+    * **Importing again:** importing the same month again replaces the earlier import for those employees.
+      App check-ins are never changed.
+* **Google Authenticator (admins).** These need a 6-digit code from Google Authenticator:
+  salary rates (including **Salary → Add to payroll**), saving or finalizing a salary slip,
+  adding or removing holidays, importing attendance, and creating, changing or removing an admin. Each admin links
+  it once: Attendance tab → menu (⋮) → **Google Authenticator** → enter password → **Open in Google Authenticator**
+  (or scan the QR code / type the setup key) → enter the first code. A code works only once,
+  and 5 wrong codes lock that admin out for 15 minutes. After a code, salary changes from the
+  same phone don't ask again for 15 minutes (`TOTP_GRACE_MINUTES`); admin-account changes
+  always ask.
+* **Shift hours.** Each employee's salary rates include their shift length (default 8 h,
+  1–24 h). A day with at least that many hours is one shift and the rest is overtime; a
+  shorter day is paid entirely as overtime. Attendance history splits regular / overtime
+  hours at the same length. Changing it needs a Google Authenticator code, like other rates.
 * **Location.** Latitude, longitude and accuracy are saved with every clock-in when the phone allows it.
   Phase 2 geo-fencing will check them on the server (MySQL `ST_Distance_Sphere`).

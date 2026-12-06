@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import device_out, history_out, history_range, photo_url, user_out
 from app.core.locks import named_lock
+from app.core import totp
 from app.core.security import Session_, hash_password, require_admin, revoke_tokens
 from app.db import get_db
 from app.face import engine
@@ -43,9 +44,16 @@ def list_employees(db: Session = Depends(get_db)):
 
 
 @router.post("/employees", response_model=UserOut, status_code=201)
-def create_employee(body: EmployeeCreate, db: Session = Depends(get_db)):
+def create_employee(
+    body: EmployeeCreate,
+    code: totp.TotpCode = None,
+    sess: Session_ = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     if body.role not in (Role.ADMIN, Role.EMPLOYEE):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid role")
+    if body.role == Role.ADMIN:
+        totp.enforce(db, sess.user, code)  # a new admin can see and change all salaries
     has_phone = body.has_phone or body.role == Role.ADMIN
     mobile = normalize_mobile(body.mobile)
     if has_phone and not mobile:
@@ -75,10 +83,14 @@ def create_employee(body: EmployeeCreate, db: Session = Depends(get_db)):
 def update_employee(
     user_id: int,
     body: EmployeeUpdate,
+    code: totp.TotpCode = None,
     sess: Session_ = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     user = _get_user(db, user_id)
+    if user.role == Role.ADMIN:
+        # Changing an admin's password or number would hand over that admin account.
+        totp.enforce(db, sess.user, code)
     if body.active is False and user.active:
         _ensure_not_last_admin(db, sess, user)
     if body.name is not None:
@@ -113,11 +125,16 @@ def update_employee(
 
 @router.delete("/employees/{user_id}", status_code=204)
 def remove_employee(
-    user_id: int, sess: Session_ = Depends(require_admin), db: Session = Depends(get_db)
+    user_id: int,
+    code: totp.TotpCode = None,
+    sess: Session_ = Depends(require_admin),
+    db: Session = Depends(get_db),
 ):
     """Employee left: deactivate, and delete their face data and photos (privacy).
     Attendance history is kept for payroll records."""
     user = _get_user(db, user_id)
+    if user.role == Role.ADMIN:
+        totp.enforce(db, sess.user, code)
     _ensure_not_last_admin(db, sess, user)
     user.active = False
     revoke_tokens(user)
@@ -213,6 +230,10 @@ def update_device(device_pk: int, body: DeviceUpdate, db: Session = Depends(get_
     device = db.get(Device, device_pk)
     if not device:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Device not found")
+    if body.is_shared and device.owner and device.owner.role == Role.ADMIN:
+        # An admin's phone opens the admin app, which has no clock-in screen for others.
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "Only an employee's phone can be shared. Admin phones open the admin app.")
     device.is_shared = body.is_shared
     db.commit()
     db.refresh(device)

@@ -96,10 +96,10 @@ def test_admin_day_summary_has_hours_columns_and_totals(client, admin, two):
     assert (rows["Asha"]["regular_hours"], rows["Asha"]["overtime_hours"]) == (8.0, 2.0)
     assert (rows["Bala"]["regular_hours"], rows["Bala"]["overtime_hours"]) == (6.0, 0.0)
     assert (s["total_hours"], s["overtime_hours"]) == (16.0, 2.0)
-    csv = client.get(f"/admin/reports/attendance.csv?from={d}&to={d}",
-                     headers=admin).content.decode("utf-8-sig")
-    assert any(line.startswith(f"{d},EMP001,Asha,09:00,19:00,10.00,present") and
-               line.endswith(",8.00,2.00") for line in csv.splitlines())
+    text = client.get(f"/admin/reports/attendance.csv?year={d.year}&month={d.month}",
+                      headers=admin).content.decode("utf-8-sig")
+    asha_row = next(line for line in text.splitlines() if line.startswith("Asha,"))
+    assert f"9:00 am,7:00 pm,10.00,1.00,2.00" in asha_row
 
 
 def test_history_skips_days_before_joining_and_future(client, admin, two):
@@ -162,7 +162,7 @@ def test_employee_cannot_reach_admin_attendance_views(client, admin, two):
     d = days_ago(1)
     for path in (f"/admin/attendance/{bala}/history", f"/admin/attendance/{asha}/history",
                  f"/admin/attendance?day={d}", f"/admin/attendance/{bala}/events?day={d}",
-                 f"/admin/reports/attendance.csv?from={d}&to={d}"):
+                 f"/admin/reports/attendance.csv?year={d.year}&month={d.month}"):
         assert client.get(path, headers=emp).status_code == 403, path
 
 
