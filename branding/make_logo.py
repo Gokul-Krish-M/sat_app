@@ -1,4 +1,4 @@
-"""SAT Attendance logo: face-scan corner brackets around a check mark.
+"""SAT Clock-in logo: face-scan corner brackets around a check mark.
 
 Draws at 8x and downsamples (anti-aliasing). Geometry is in a 108-unit canvas, the
 Android adaptive-icon grid (content kept inside the central 66-unit safe zone).

@@ -1,4 +1,4 @@
-package com.dsignzmedia.attendance
+package com.sat.attendance
 
 import io.flutter.embedding.android.FlutterActivity
 

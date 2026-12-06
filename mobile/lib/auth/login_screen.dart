@@ -51,7 +51,7 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 Center(child: Image.asset('assets/logo.png', width: 104, height: 104)),
                 const SizedBox(height: 16),
-                Text('SAT Attendance',
+                Text('SAT Clock-in',
                     textAlign: TextAlign.center,
                     style: Theme.of(context)
                         .textTheme

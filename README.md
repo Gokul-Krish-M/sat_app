@@ -1,4 +1,4 @@
-# SAT Attendance
+# SAT Clock-in
 
 Flutter app + FastAPI backend. Admin enrolls each employee's face; employees
 clock in/out on their own phone with a blink-or-smile check. Staff without a
@@ -73,7 +73,7 @@ face matching needs CPU, not a GPU). Then:
 **b. Run it as a service**: `/etc/systemd/system/sat-attendance.service`
 ```ini
 [Unit]
-Description=SAT Attendance API
+Description=SAT Clock-in API
 After=network.target mysql.service
 
 [Service]
@@ -177,8 +177,9 @@ Without this file, release builds are signed with the debug key (testing only).
 Before each new release, raise `version:` in `pubspec.yaml` (`1.0.1+2`: the number after
 `+` must go up).
 
-**Icon and name.** The app is called "SAT Attendance" (`android:label` in
-`AndroidManifest.xml`). The logo is in `branding/`: `logo_1024.png`, a 512 px Play Store icon, and
+**Icon, name and ID.** The app is called "SAT Clock-in" (`android:label` in
+`AndroidManifest.xml`, `CFBundleDisplayName` on iOS). The app ID is `com.sat.attendance`.
+Never change the ID after the first release: phones and Google Play treat a new ID as a different app. The logo is in `branding/`: `logo_1024.png`, a 512 px Play Store icon, and
 `make_logo.py`, which redraws every Android icon size. To change it, run
 `python make_logo.py out` and copy `out/res/*` to `mobile/android/app/src/main/res/`.
 * Debug builds allow `http://`. Release builds need `https://`.
