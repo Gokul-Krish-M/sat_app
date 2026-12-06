@@ -147,6 +147,8 @@ FACE_SAMPLES_DIR=/path/to/samples .venv/bin/python -m pytest tests/test_engine.p
 | `ENABLE_DOCS` | `false` | Expose `/docs` |
 | `TIMEZONE` | `Asia/Kolkata` | Day boundaries for "today" / reports |
 | `MEDIA_DIR` | `media` | Where photos are stored |
+| `TOTP_GRACE_MINUTES` | `15` | After a Google Authenticator code, salary changes from that phone need no new code for this long (`0` = always ask) |
+| `TOTP_ISSUER` | `SAT Clock-in` | Name shown above the code in Google Authenticator |
 
 All face thresholds are in `app/core/config.py`; tune them with real staff photos.
 

@@ -79,8 +79,8 @@ def test_window_and_format(clock):
 
 def test_otpauth_uri_for_qr():
     uri = totp.otpauth_uri("ABC", "Krish (9876543210)")
-    assert uri.startswith("otpauth://totp/Face%20Attendance%3AKrish")
-    assert "secret=ABC" in uri and "issuer=Face%20Attendance" in uri
+    assert uri.startswith("otpauth://totp/SAT%20Clock-in%3AKrish")
+    assert "secret=ABC" in uri and "issuer=SAT%20Clock-in" in uri
 
 
 # ---------------------------------------------------------------- setup

@@ -33,7 +33,6 @@ STEP_SECONDS = 30
 DIGITS = 6
 # Accept the previous and next code too (phone clock drift / typing time).
 WINDOW = 1
-ISSUER = "Face Attendance"
 HEADER = "X-2FA"
 
 # Request header holding the code, for endpoints that need confirmation.
@@ -79,8 +78,9 @@ def matching_step(secret: str, code: str | None, after_step: int | None = None) 
 
 def otpauth_uri(secret: str, account: str) -> str:
     """The link encoded in the setup QR code."""
-    label = quote(f"{ISSUER}:{account}")
-    return (f"otpauth://totp/{label}?secret={secret}&issuer={quote(ISSUER)}"
+    issuer = get_settings().totp_issuer
+    label = quote(f"{issuer}:{account}")
+    return (f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer)}"
             f"&algorithm=SHA1&digits={DIGITS}&period={STEP_SECONDS}")
 
 

@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # After a correct Google Authenticator code, salary changes from the same phone need
     # no new code for this long (0: ask every time).
     totp_grace_minutes: int = 15
+    # Name shown above the code in Google Authenticator (set before admins link it:
+    # already linked phones keep the old name until relinked).
+    totp_issuer: str = "SAT Clock-in"
 
     @model_validator(mode="after")
     def _check_secret(self) -> "Settings":
