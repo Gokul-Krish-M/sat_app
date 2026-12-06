@@ -158,8 +158,18 @@ cd mobile
 flutter run --dart-define=API_URL=http://<server-ip>:8000
 flutter build apk --release --dart-define=API_URL=https://attendance.yourcompany.com
 ```
-APK: `build/app/outputs/flutter-apk/app-release.apk`. For Google Play use
-`flutter build appbundle ...` (gives an `.aab`) instead.
+This gives one large APK (about 85 MB) that works on every phone. To share APKs directly
+(WhatsApp, Drive), build one per phone type instead. They are about 34 MB:
+```bash
+flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64 \
+      --dart-define=API_URL=https://attendance.yourcompany.com
+```
+* `app-arm64-v8a-release.apk` (34 MB): for nearly every phone from about 2017 onward.
+* `app-armeabi-v7a-release.apk` (28 MB): only for old or very cheap phones where the
+  arm64 one says "App not installed".
+
+For Google Play use `flutter build appbundle ...` (gives an `.aab`). Play then sends each
+phone only its own part, about 30 MB.
 
 **Release signing (once, before the first APK you hand out).** Every later update must be
 signed with the same key, or phones refuse to install it. Create the key and keep two
