@@ -1,4 +1,4 @@
-# Face Attendance
+# SAT Attendance
 
 Flutter app + FastAPI backend. Admin enrolls each employee's face; employees
 clock in/out on their own phone with a blink-or-smile check. Staff without a
@@ -62,9 +62,66 @@ yesterday (marked "fake data"; `--clear` removes exactly those events):
 ```
 API docs (only with `ENABLE_DOCS=true` in `.env`): http://localhost:8000/docs
 
-For production, put it behind nginx with HTTPS and run it with
-`--workers 2`. Back up the MySQL database and the `media/` folder. The `media/`
-folder holds the face and selfie photos and must stay private.
+### 5. Production server
+Steps 1–3 on the server (Ubuntu 22.04/24.04, 2 vCPU / 4 GB RAM is plenty for one site;
+face matching needs CPU, not a GPU). Then:
+
+**a. `.env`**: `JWT_SECRET` new and random (never the one from your laptop),
+`ENABLE_DOCS=false`, a strong MySQL password, `TIMEZONE=Asia/Kolkata`,
+`MEDIA_DIR=/var/lib/sat-attendance/media` (outside the code folder, so updates never touch it).
+
+**b. Run it as a service**: `/etc/systemd/system/sat-attendance.service`
+```ini
+[Unit]
+Description=SAT Attendance API
+After=network.target mysql.service
+
+[Service]
+User=attendance
+WorkingDirectory=/opt/sat-attendance/backend
+ExecStart=/opt/sat-attendance/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+`sudo systemctl enable --now sat-attendance`; logs: `journalctl -u sat-attendance -f`.
+`--proxy-headers` matters: without it every login looks like it comes from nginx's address,
+and the wrong-password limit per address would lock out everyone at once.
+
+**c. nginx + HTTPS** (release apps only talk to `https://`). Point a domain, e.g.
+`attendance.yourcompany.com`, at the server, then:
+```nginx
+server {
+    server_name attendance.yourcompany.com;
+    client_max_body_size 50m;          # enrollment uploads up to 5 photos
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }
+}
+```
+`sudo certbot --nginx -d attendance.yourcompany.com` adds the certificate and renews it.
+
+**d. Firewall**: open only 22, 80 and 443 (`sudo ufw allow OpenSSH; sudo ufw allow 'Nginx Full'; sudo ufw enable`).
+MySQL and port 8000 stay local.
+
+**e. Backups (daily)**: the database *and* the media folder (face photos). Keep copies
+off the server, and encrypt them: they contain face data and salaries.
+```bash
+mysqldump --single-transaction attendance | gzip > /backup/db-$(date +%F).sql.gz
+tar czf /backup/media-$(date +%F).tgz -C /var/lib/sat-attendance media
+```
+
+**f. Updates**: `git pull`, `.venv/bin/pip install -r requirements.txt`,
+`.venv/bin/alembic upgrade head`, `sudo systemctl restart sat-attendance`.
+Back up the database first.
+
+**g. First day**: create the first admin (step 3), log in on the admin phone, and link
+Google Authenticator (menu ⋮). Then add employees and enroll their faces.
 
 ### Tests
 ```bash
@@ -97,8 +154,33 @@ All face thresholds are in `app/core/config.py`; tune them with real staff photo
 ```bash
 cd mobile
 flutter run --dart-define=API_URL=http://<server-ip>:8000
-flutter build apk --release --dart-define=API_URL=https://attendance.example.com
+flutter build apk --release --dart-define=API_URL=https://attendance.yourcompany.com
 ```
+APK: `build/app/outputs/flutter-apk/app-release.apk`. For Google Play use
+`flutter build appbundle ...` (gives an `.aab`) instead.
+
+**Release signing (once, before the first APK you hand out).** Every later update must be
+signed with the same key, or phones refuse to install it. Create the key and keep two
+backups (password manager + offline):
+```bash
+keytool -genkey -v -keystore ~/sat-attendance-release.jks -keyalg RSA -keysize 2048 \
+        -validity 10000 -alias sat-attendance
+```
+Then create `mobile/android/key.properties` (git-ignored, never commit it):
+```properties
+storePassword=...
+keyPassword=...
+keyAlias=sat-attendance
+storeFile=/home/you/sat-attendance-release.jks
+```
+Without this file, release builds are signed with the debug key (testing only).
+Before each new release, raise `version:` in `pubspec.yaml` (`1.0.1+2`: the number after
+`+` must go up).
+
+**Icon and name.** The app is called "SAT Attendance" (`android:label` in
+`AndroidManifest.xml`). The logo is in `branding/`: `logo_1024.png`, a 512 px Play Store icon, and
+`make_logo.py`, which redraws every Android icon size. To change it, run
+`python make_logo.py out` and copy `out/res/*` to `mobile/android/app/src/main/res/`.
 * Debug builds allow `http://`. Release builds need `https://`.
 * iOS: ML Kit needs a real device. Set `platform :ios, '15.5'` in
   `ios/Podfile` after the first `pod install`.

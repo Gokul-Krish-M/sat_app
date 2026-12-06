@@ -49,7 +49,14 @@ class _LoginScreenState extends State<LoginScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 400),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                const Icon(Icons.face_retouching_natural, size: 96, color: Colors.indigo),
+                Center(child: Image.asset('assets/logo.png', width: 104, height: 104)),
+                const SizedBox(height: 16),
+                Text('SAT Attendance',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context)
+                        .textTheme
+                        .headlineSmall
+                        ?.copyWith(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 32),
                 TextField(
                   controller: _mobile,
