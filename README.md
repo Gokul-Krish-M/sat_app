@@ -280,6 +280,11 @@ Never change the ID after the first release: phones and Google Play treat a new 
   1–24 h). A day with at least that many hours is one shift and the rest is overtime; a
   shorter day is paid entirely as overtime. Attendance history splits regular / overtime
   hours at the same length. Changing it needs a Google Authenticator code, like other rates.
+* **Developer options and fake GPS (release builds on Android).** The app won't open while
+  Developer options are on, because they're what fake GPS apps need. It shows **Open Developer
+  options**, which goes straight to the switch, and continues by itself once they're off.
+  Clock-in also refuses a location Android marks as fake. Debug builds (`flutter run`) skip
+  both checks, for testing.
 * **Offices (geo-fencing).** Admin → **Offices** → **Add office**: a name, the latitude and
   longitude, and the allowed radius (20–5000 m, 100 m+ recommended because indoor GPS is often
   20–50 m off).

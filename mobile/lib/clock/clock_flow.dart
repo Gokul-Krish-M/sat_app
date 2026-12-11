@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
 import '../api/models.dart';
+import '../security/device_guard.dart';
 import '../widgets/auth_image.dart';
 import 'face_capture_screen.dart';
 
@@ -99,6 +100,11 @@ Future<void> runClockFlow(BuildContext context, ApiClient api, {AppUser? forUser
     // A GPS fix can take a while indoors; wait longer when it is required.
     final pos = await position.timeout(Duration(seconds: challenge.locationRequired ? 12 : 3),
         onTimeout: () => null);
+    // Fake GPS apps mark their locations as mock; never accept one (release builds).
+    if (pos != null && pos.isMocked && deviceChecksEnabled) {
+      throw ApiException(0, 'A fake location app is on. Turn it off (and Developer options) '
+          'to clock in.');
+    }
     if (challenge.locationRequired && pos == null) {
       throw ApiException(0, 'Could not get your location. Step near a window or outside '
           'for a moment and try again.');

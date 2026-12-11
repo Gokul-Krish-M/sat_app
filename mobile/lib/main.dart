@@ -5,6 +5,7 @@ import 'admin/admin_home.dart';
 import 'auth/login_screen.dart';
 import 'auth/session.dart';
 import 'clock/employee_home.dart';
+import 'security/device_guard.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,18 +27,27 @@ class AttendanceApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
       darkTheme: ThemeData(
-          colorSchemeSeed: Colors.indigo, brightness: Brightness.dark, useMaterial3: true),
-      home: ListenableBuilder(
-        listenable: session,
-        builder: (context, _) {
-          if (session.restoring) {
-            return const Scaffold(body: Center(child: CircularProgressIndicator()));
-          }
-          if (!session.loggedIn) return LoginScreen(key: UniqueKey(), session: session);
-          return session.user!.isAdmin
-              ? AdminHome(session: session)
-              : EmployeeHome(session: session);
-        },
+        colorSchemeSeed: Colors.indigo,
+        brightness: Brightness.dark,
+        useMaterial3: true,
+      ),
+      home: DeveloperModeGate(
+        child: ListenableBuilder(
+          listenable: session,
+          builder: (context, _) {
+            if (session.restoring) {
+              return const Scaffold(
+                body: Center(child: CircularProgressIndicator()),
+              );
+            }
+            if (!session.loggedIn) {
+              return LoginScreen(key: UniqueKey(), session: session);
+            }
+            return session.user!.isAdmin
+                ? AdminHome(session: session)
+                : EmployeeHome(session: session);
+          },
+        ),
       ),
     );
   }
