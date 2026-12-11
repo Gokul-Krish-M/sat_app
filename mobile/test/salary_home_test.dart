@@ -24,6 +24,14 @@ class FakeApi extends ApiClient {
           'sunday_eligible': true, 'holiday_eligible': true,
         },
       }),
+      SalaryEmployee.fromJson({
+        'user_id': 3, 'emp_code': 'EMP002', 'name': 'Gokul', 'active': true,
+        'config': {
+          'daily_wage': '700.000', 'shift_hours': '8.00', 'transport': '0.00',
+          'ot_rate': '60.000', 'sunday_rate': '200.000', 'holiday_rate': '200.000',
+          'sunday_eligible': true, 'holiday_eligible': true,
+        },
+      }),
     ];
   }
 }
@@ -56,6 +64,25 @@ class _TabsState extends State<Tabs> {
 }
 
 void main() {
+  testWidgets('search the payroll by name or EMP number', (t) async {
+    await t.pumpWidget(MaterialApp(home: Tabs(api: FakeApi())));
+    await t.tap(find.text('Salary'));
+    await t.pumpAndSettle();
+    expect(find.text('Krish'), findsOneWidget);
+    expect(find.text('Gokul'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'gok');
+    await t.pumpAndSettle();
+    expect(find.text('Krish'), findsNothing);
+    expect(find.text('Gokul'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'emp001');
+    await t.pumpAndSettle();
+    expect(find.text('Krish'), findsOneWidget);
+    expect(find.text('Gokul'), findsNothing);
+    await t.enterText(find.byType(TextField), 'zzz');
+    await t.pumpAndSettle();
+    expect(find.text('No match.'), findsOneWidget);
+  });
+
   testWidgets('switching to the Salary tab shows the payroll and reloads it', (t) async {
     final api = FakeApi();
     await t.pumpWidget(MaterialApp(home: Tabs(api: api)));

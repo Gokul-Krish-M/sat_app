@@ -20,20 +20,29 @@ from sqlalchemy.orm import Session
 from app.api.deps import history_out, history_range, user_out
 from app.core.config import get_settings
 from app.core.locks import named_lock
-from app.core.security import Session_, current_session
+from app.core.security import Session_, current_session, owns_device
 from app.db import get_db
 from app.face import engine, liveness
 from app.models import (
     AttendanceEvent,
     EventStatus,
+    EventType,
     LivenessChallenge,
     RejectReason,
     Role,
     User,
     utcnow,
 )
-from app.schemas import ChallengeIn, ChallengeOut, ClockResult, EventOut, HistoryOut, UserOut
-from app.services import faces, media
+from app.schemas import (
+    ChallengeIn,
+    ChallengeOut,
+    ClockResult,
+    ClockStatusOut,
+    EventOut,
+    HistoryOut,
+    UserOut,
+)
+from app.services import clock_rules, faces, media
 from app.services.attendance import accepted_events, local_today, next_event_type, to_local
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
@@ -63,6 +72,7 @@ _LIVENESS_HINTS = {
 @router.get("/shared/staff", response_model=list[UserOut])
 def shared_staff(sess: Session_ = Depends(current_session), db: Session = Depends(get_db)):
     """Staff without a phone, listed only on phones the admin marked as shared."""
+    _require_own_phone(sess)
     if not sess.device.is_shared:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This phone is not a shared phone")
     users = db.scalars(
@@ -81,6 +91,7 @@ def challenge(
 ) -> ChallengeOut:
     """Step 1 of clocking in: the server picks the live action (blink or smile)."""
     s = get_settings()
+    _require_own_phone(sess)
     target = _resolve_target(db, sess, body.for_user_id)
     if not target.encodings:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{target.name} has no face enrolled yet")
@@ -95,7 +106,7 @@ def challenge(
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts. Please wait a few minutes."
         )
-    action = liveness.pick_action()
+    action = liveness.pick_action() if clock_rules.liveness_required(db) else liveness.NO_ACTION
     now = utcnow()
     ch = LivenessChallenge(
         id=secrets.token_urlsafe(32),
@@ -111,8 +122,9 @@ def challenge(
     return ChallengeOut(
         challenge_id=ch.id,
         action=action,
-        frames_required=liveness.FRAMES_REQUIRED[action],
+        frames_required=0 if action == liveness.NO_ACTION else liveness.FRAMES_REQUIRED[action],
         expires_at=to_local(ch.expires_at),
+        location_required=bool(clock_rules.active_offices(db)),
     )
 
 
@@ -128,8 +140,10 @@ def clock(
     sess: Session_ = Depends(current_session),
     db: Session = Depends(get_db),
 ) -> ClockResult:
-    """Step 2: final photo + live frames of the challenge action."""
+    """Step 2: final photo + live frames of the challenge action (none when liveness is
+    off). Refused outright when offices are set up and the phone is outside all of them."""
     s = get_settings()
+    _require_own_phone(sess)
     target = _resolve_target(db, sess, for_user_id)
     known = [e.encoding for e in target.encodings]
     if not known:
@@ -140,14 +154,16 @@ def clock(
     data = _read_limited(image)
     frame_data = [_read_limited(f) for f in frames]
     _check_lockout(db, sess, target)
+    clock_rules.check_location(db, lat, lng, accuracy_m)
     ch = _consume_challenge(db, sess, target, challenge_id)
+    live = ch.action != liveness.NO_ACTION
 
     try:
         final = engine.analyze(data)
         engine.check_quality(final, enroll=False)
     except engine.FaceError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
-    if len(frame_data) != liveness.FRAMES_REQUIRED[liveness.Action(ch.action)]:
+    if len(frame_data) != (liveness.FRAMES_REQUIRED[liveness.Action(ch.action)] if live else 0):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "Live camera frames are missing. Update the app."
         )
@@ -171,7 +187,7 @@ def clock(
     if reason is None and distance > s.face_tolerance:
         reason = RejectReason.NO_MATCH
     message = None
-    if reason is None:
+    if reason is None and live:
         verdict = liveness.verify(ch.action, frame_analyses, final)
         log.info(
             "liveness user=%s action=%s ok=%s problem=%s %s",
@@ -239,6 +255,22 @@ def clock(
 
 # The /me endpoints take no user id at all: they always read the logged-in user's own
 # records, so an employee cannot ask for anyone else's attendance.
+
+
+@router.get("/me/status", response_model=ClockStatusOut)
+def my_status(sess: Session_ = Depends(current_session), db: Session = Depends(get_db)):
+    """Clocked in or out right now. Employees may clock out and in again any number of
+    times a day (errands, lunch); their hours are the sum of each IN->OUT."""
+    nxt = next_event_type(db, sess.user.id)
+    last = db.scalar(
+        select(AttendanceEvent)
+        .where(AttendanceEvent.user_id == sess.user.id,
+               AttendanceEvent.status == EventStatus.ACCEPTED)
+        .order_by(AttendanceEvent.ts.desc())
+        .limit(1)
+    )
+    return ClockStatusOut(clocked_in=nxt == EventType.OUT, next_type=nxt,
+                          since=to_local(last.ts) if last else None)
 
 
 @router.get("/me/today", response_model=list[EventOut])
@@ -352,6 +384,19 @@ def _consume_challenge(
     if res.rowcount != 1:
         raise expired
     return ch
+
+
+def _require_own_phone(sess: Session_) -> None:
+    """Anyone may log in on any phone, but clock in/out only on their registered phone
+    (or, for staff without a phone, on a shared phone, operated by its owner)."""
+    if sess.user.role == Role.ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admins do not clock in")
+    if not owns_device(sess):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Clock in and out on your own registered phone. Changed phones? Ask the admin "
+            "to reset your old one in Phones.",
+        )
 
 
 def _resolve_target(db: Session, sess: Session_, for_user_id: int | None) -> User:

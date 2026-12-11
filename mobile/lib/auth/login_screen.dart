@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
 import 'session.dart';
+import 'two_factor.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, required this.session});
@@ -30,13 +31,51 @@ class _LoginScreenState extends State<LoginScreen> {
       _busy = true;
       _error = null;
     });
+    final mobile = _mobile.text, password = _password.text;
+    String? code;
+    String? codeError;
     try {
-      await widget.session.login(_mobile.text, _password.text);
+      // Admins: the server asks for a Google Authenticator code (or, at the first
+      // login, for linking it). Employees log in at the first try.
+      while (true) {
+        try {
+          await widget.session.login(mobile, password, totpCode: code);
+          return;
+        } on ApiException catch (e) {
+          if (!mounted) return;
+          switch (e.twoFactor) {
+            case 'setup_required':
+              await _linkAuthenticator(mobile, password);
+              return;
+            case 'code_required':
+            case 'invalid':
+              codeError = e.twoFactor == 'invalid' ? e.message : null;
+              code = await askTotpCode(context, title: 'Admin login', error: codeError);
+              if (code == null) return; // cancelled
+            default:
+              rethrow; // wrong password, locked, offline...
+          }
+        }
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// First admin login: link Google Authenticator; its first code logs in.
+  Future<void> _linkAuthenticator(String mobile, String password) async {
+    final (secret, uri) = await widget.session.loginTotpSetup(mobile, password);
+    if (!mounted) return;
+    await Navigator.of(context).push<String>(MaterialPageRoute(
+      builder: (_) => TwoFactorSetupScreen(
+        api: widget.session.api,
+        secret: secret,
+        uri: uri,
+        onLink: (c) => widget.session.login(mobile, password, totpCode: c),
+      ),
+    ));
   }
 
   @override

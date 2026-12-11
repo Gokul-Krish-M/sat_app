@@ -9,7 +9,8 @@ import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
 import 'frame_jpeg.dart';
 
-enum Challenge { blink, smile }
+/// What the person must do on camera. [none]: liveness is off, just look at the camera.
+enum Challenge { blink, smile, none }
 
 class CaptureResult {
   final List<Uint8List> photos;
@@ -24,6 +25,7 @@ class CaptureResult {
 ///
 /// * Clock mode (default): the blink-or-smile [action] chosen by the server, shown as
 ///   a big animated icon. The photo is taken automatically once the action is seen.
+///   With liveness off ([Challenge.none]) it is taken once the face is steady.
 /// * Enroll mode: the admin taps the shutter [enrollCount] times.
 class FaceCaptureScreen extends StatefulWidget {
   const FaceCaptureScreen({
@@ -76,6 +78,9 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
   late Challenge _challenge;
   // Blink: open -> closed -> open. Smile: neutral -> smile.
   bool _sawOpen = false, _sawClosed = false, _sawNeutral = false;
+  // Liveness off: consecutive frames with one well-placed face before the photo.
+  static const _steadyFrames = 3;
+  int _steady = 0;
   // Evidence frames from the live stream, grabbed at the exact moments of the action
   // (the final photo comes ~0.5-1 s later, when a smile may already have faded):
   //   blink: latest open-eye frame before, the closed-eye frame, the re-opened frame
@@ -95,8 +100,10 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
   }
 
   void _newChallenge() {
-    _challenge = widget.action ?? Challenge.values[Random().nextInt(Challenge.values.length)];
+    const actions = [Challenge.blink, Challenge.smile];
+    _challenge = widget.action ?? actions[Random().nextInt(actions.length)];
     _sawOpen = _sawClosed = _sawNeutral = false;
+    _steady = 0;
     _beforeFrame = _closedFrame = _afterFrame = null;
     _timedOut = false;
     _timeoutTimer?.cancel();
@@ -210,6 +217,7 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
       state = bigEnough && straight ? _FaceState.ok : _FaceState.adjust;
     }
     if (state != _face && mounted) setState(() => _face = state);
+    if (state != _FaceState.ok) _steady = 0;
     if (state != _FaceState.ok || widget.enrollMode || face == null) return;
 
     switch (_challenge) {
@@ -244,6 +252,8 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
           _afterFrame = _keep(image); // the smile itself, before it fades
           _capture();
         }
+      case Challenge.none:
+        if (++_steady >= _steadyFrames) _capture();
     }
   }
 
@@ -262,9 +272,11 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
       if (!mounted) return;
 
       if (!widget.enrollMode) {
-        final evidence = _challenge == Challenge.blink
-            ? [_beforeFrame, _closedFrame, _afterFrame]
-            : [_beforeFrame, _afterFrame];
+        final evidence = switch (_challenge) {
+          Challenge.blink => [_beforeFrame, _closedFrame, _afterFrame],
+          Challenge.smile => [_beforeFrame, _afterFrame],
+          Challenge.none => <RawFrame?>[],
+        };
         final frames = <Uint8List>[
           for (final f in evidence)
             if (f != null) await f.toJpeg(),
@@ -385,6 +397,9 @@ class _FaceCaptureScreenState extends State<FaceCaptureScreen> {
       case Challenge.smile:
         icon = _animPhase ? Icons.sentiment_very_satisfied : Icons.sentiment_neutral;
         label = 'Smile';
+      case Challenge.none:
+        icon = Icons.face;
+        label = 'Look at the camera';
     }
     return Column(children: [
       Container(

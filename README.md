@@ -1,7 +1,8 @@
 # SAT Clock-in
 
 Flutter app + FastAPI backend. Admin enrolls each employee's face; employees
-clock in/out on their own phone with a blink-or-smile check. Staff without a
+clock in/out on their own phone by looking at the camera (optionally with a blink-or-smile
+check), from inside an office's area if offices are set up. Staff without a
 phone clock in on one of the 2–3 phones the admin marks as **shared**.
 
 ```
@@ -202,9 +203,15 @@ Never change the ID after the first release: phones and Google Play treat a new 
 * **Employees.** The admin enters a name, a mobile number, whether they have a phone, and a password.
   The employee number (EMP001, EMP002, …) is assigned by the server. Employees log in with
   their mobile number and password. Staff without a phone need no mobile number or password.
-* **Login binds the phone.** Each phone generates its own ID on first launch. The first employee
-  who logs in on it owns that phone. If they change phones, the admin taps
-  **Phones → Reset**.
+* **Phones.** Anyone can log in on any phone, but clock-in/out works only on the employee's own
+  registered phone. That is the first phone they log in on. On any other phone they see their
+  attendance and history, with a note that clock-in is off there. Staff without a phone clock in
+  on a shared phone, operated by its owner. Changed phones? The admin taps **Phones → Reset**
+  on the old one, and the next phone they log in on becomes theirs.
+* **Blink or smile check (Offices tab → switch, off by default).** Off: the camera takes the
+  photo once one face is steady and straight, and the server checks the face match, photo
+  quality, replays and look-alikes as below. A photo of the employee held up to the camera
+  could then pass, so turn it on if that matters more than speed. On:
 * **Clock-in.** The app asks the server for a one-time challenge; the **server** picks blink or
   smile. ML Kit guides the person on the phone, keeps live camera frames of the action (eyes
   open → closed, or neutral → smile) and takes the photo once it is done. The server then
@@ -214,7 +221,10 @@ Never change the ID after the first release: phones and Google Play treat a new 
   photo or an earlier selfie) and faces that fit another employee almost as well (look-alikes).
   A challenge works once, for 90 seconds, for that account, phone and person. The first
   accepted event of the day is IN, and after that it alternates OUT/IN; simultaneous requests
-  can't record two events. Rejected attempts are saved with the selfie and the reason
+  can't record two events. Employees can clock out and back in any number of times a day
+  (errands, lunch). Their hours are the sum of each IN→OUT, and time away isn't counted.
+  The home screen says whether they are clocked in and since when, how long they've worked
+  today, and shows a green **CLOCK IN** or red **CLOCK OUT** button. Rejected attempts are saved with the selfie and the reason
   (no_match / liveness / replay / ambiguous) for the admin to review. After 5 rejections in
   15 minutes that employee is paused.
 * **Enrollment.** 3–5 separate, sharp, well-lit photos of one person. The server refuses the
@@ -251,11 +261,18 @@ Never change the ID after the first release: phones and Google Play treat a new 
       Pick the right in/out times, or mark the day **Absent**. The fix is used for this import only; the file isn't changed.
     * **Importing again:** importing the same month again replaces the earlier import for those employees.
       App check-ins are never changed.
+* **Admin login needs Google Authenticator.** Every admin login asks for the 6-digit code.
+  * **First login:** the app shows the linking step (**Open in Google Authenticator**, QR code
+    or setup key), and the first code finishes logging in.
+  * **Admins already logged in** without it linked are asked to log in again once.
+  * **Lost the phone with the authenticator:** run `scripts.reset_2fa`. Their next login links
+    a new one.
+  * **Employees** log in with just their password.
 * **Google Authenticator (admins).** These need a 6-digit code from Google Authenticator:
   salary rates (including **Salary → Add to payroll**), saving or finalizing a salary slip,
-  adding or removing holidays, importing attendance, and creating, changing or removing an admin. Each admin links
-  it once: Attendance tab → menu (⋮) → **Google Authenticator** → enter password → **Open in Google Authenticator**
-  (or scan the QR code / type the setup key) → enter the first code. A code works only once,
+  adding or removing holidays, importing attendance, and creating, changing or removing an admin.
+  It is linked at the first login. To move it to a new phone: Attendance tab → menu (⋮) →
+  **Google Authenticator** → **Move to new phone**. A code works only once,
   and 5 wrong codes lock that admin out for 15 minutes. After a code, salary changes from the
   same phone don't ask again for 15 minutes (`TOTP_GRACE_MINUTES`); admin-account changes
   always ask.
@@ -263,5 +280,15 @@ Never change the ID after the first release: phones and Google Play treat a new 
   1–24 h). A day with at least that many hours is one shift and the rest is overtime; a
   shorter day is paid entirely as overtime. Attendance history splits regular / overtime
   hours at the same length. Changing it needs a Google Authenticator code, like other rates.
-* **Location.** Latitude, longitude and accuracy are saved with every clock-in when the phone allows it.
-  Phase 2 geo-fencing will check them on the server (MySQL `ST_Distance_Sphere`).
+* **Offices (geo-fencing).** Admin → **Offices** → **Add office**: a name, the latitude and
+  longitude, and the allowed radius (20–5000 m, 100 m+ recommended because indoor GPS is often
+  20–50 m off).
+  * **Location:** tap **Use my current location** while standing in the office, or paste
+    "11.016844, 76.955832" from Google Maps (long-press the spot). **Check on Google Maps**
+    shows the point.
+  * **No active office:** clock-in works anywhere, as before.
+  * **One or more offices:** the phone must send its location, and the server accepts it only
+    within an office's radius (plus up to 50 m for the phone's GPS accuracy). Outside, it says
+    how far away the nearest office is and records nothing.
+  * **Shared phones:** these are checked the same way.
+  * **Saved data:** latitude, longitude and accuracy are saved with every clock-in.

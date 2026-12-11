@@ -222,7 +222,9 @@ def enroll(
 
 @router.get("/devices", response_model=list[DeviceOut])
 def list_devices(db: Session = Depends(get_db)):
-    return [device_out(d) for d in db.scalars(select(Device).order_by(Device.registered_at))]
+    # Phones nobody is registered to (view-only logins) aren't listed: nothing to manage.
+    return [device_out(d) for d in db.scalars(
+        select(Device).where(Device.owner_user_id.is_not(None)).order_by(Device.registered_at))]
 
 
 @router.patch("/devices/{device_pk}", response_model=DeviceOut)
@@ -230,6 +232,9 @@ def update_device(device_pk: int, body: DeviceUpdate, db: Session = Depends(get_
     device = db.get(Device, device_pk)
     if not device:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Device not found")
+    if body.is_shared and device.owner is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "This phone is not registered to anyone")
     if body.is_shared and device.owner and device.owner.role == Role.ADMIN:
         # An admin's phone opens the admin app, which has no clock-in screen for others.
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,

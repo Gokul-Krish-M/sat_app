@@ -19,6 +19,10 @@ class Session extends ChangeNotifier {
 
   AppUser? user;
   AppDevice? device;
+
+  /// Clock-in/out works on this phone (it is registered to the user).
+  bool canClock = true;
+  String clockNote = '';
   bool restoring = true;
   String? logoutMessage;
 
@@ -46,9 +50,7 @@ class Session extends ChangeNotifier {
       final token = await _storage.read(key: 'token');
       if (token != null) {
         api.token = token;
-        final (u, d) = await api.me();
-        user = u;
-        device = d;
+        _apply(await api.me());
       }
     } on ApiException catch (e) {
       if (e.status == 401) await _storage.delete(key: 'token');
@@ -60,23 +62,36 @@ class Session extends ChangeNotifier {
     }
   }
 
-  Future<void> login(String mobile, String password) async {
-    var model = '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
-    if (model.length > 120) model = model.substring(0, 120);
-    final (token, u, d) = await api.login(mobile.trim(), password, await _deviceId(mobile), model);
-    api.token = token;
-    await _storage.write(key: 'token', value: token);
-    user = u;
-    device = d;
+  void _apply(LoginInfo i) {
+    user = i.user;
+    device = i.device;
+    canClock = i.canClock;
+    clockNote = i.clockNote;
+  }
+
+  static String get _model {
+    final m = '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+    return m.length > 120 ? m.substring(0, 120) : m;
+  }
+
+  /// Admins pass [totpCode]; see ApiClient.login.
+  Future<void> login(String mobile, String password, {String? totpCode}) async {
+    final i = await api.login(mobile.trim(), password, await _deviceId(mobile), _model,
+        totpCode: totpCode);
+    api.token = i.token;
+    await _storage.write(key: 'token', value: i.token);
+    _apply(i);
     logoutMessage = null;
     notifyListeners();
   }
 
+  /// First admin login: the Google Authenticator key to link. (secret, otpauth URI)
+  Future<(String, String)> loginTotpSetup(String mobile, String password) async =>
+      api.loginTotpSetup(mobile.trim(), password, await _deviceId(mobile), _model);
+
   /// Re-fetch user/device (e.g. admin just marked this phone as shared).
   Future<void> refresh() async {
-    final (u, d) = await api.me();
-    user = u;
-    device = d;
+    _apply(await api.me());
     notifyListeners();
   }
 
@@ -85,6 +100,8 @@ class Session extends ChangeNotifier {
     api.token = null;
     user = null;
     device = null;
+    canClock = true;
+    clockNote = '';
     logoutMessage = message;
     notifyListeners();
   }

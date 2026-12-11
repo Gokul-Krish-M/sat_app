@@ -104,6 +104,9 @@ def face(token: str) -> tuple[str, bytes, str]:
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_2fa: run with the real Google Authenticator check (see test_totp.py)")
+    config.addinivalue_line(
+        "markers", "login_2fa: admins need a Google Authenticator code to log in "
+                   "(see test_login_2fa.py)")
 
 
 @pytest.fixture(autouse=True)
@@ -112,6 +115,8 @@ def _skip_2fa(request, monkeypatch):
     there. Tests marked ``real_2fa`` (test_totp.py) exercise the real check."""
     if "real_2fa" not in request.keywords:
         monkeypatch.setattr(totp, "enforce", lambda *a, **k: None)
+    # Logging in as admin needs a code too; only test_login_2fa.py covers it.
+    monkeypatch.setattr(totp, "LOGIN_REQUIRED", "login_2fa" in request.keywords)
 
 
 @pytest.fixture(autouse=True)
@@ -130,6 +135,14 @@ def client(monkeypatch):
     # API tests use a fake engine; tests/test_engine.py exercises real dlib.
     monkeypatch.setattr(face_engine, "analyze", fake_analyze)
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def liveness_on(monkeypatch):
+    """Most tests were written for blink/smile: keep liveness on unless a test turns it
+    off through the admin API (the real default is off)."""
+    from app.services import clock_rules
+    monkeypatch.setattr(clock_rules, "DEFAULT_LIVENESS", True)
 
 
 @pytest.fixture
@@ -186,6 +199,8 @@ def live_capture(person: str, action: str, frames_person: str | None = None):
     """What the phone sends for a real live capture: (final photo, frames)."""
     i = next(_n)
     fp = frames_person or person
+    if action == "none":  # liveness off: just the photo
+        return face(f"{person};c{i}"), []
     if action == "blink":  # stream frames: open, closed, open again
         return face(f"{person};c{i}"), [face(f"{fp};o{i}"), face(f"{fp};closed;k{i}"),
                                         face(f"{fp};a{i}")]

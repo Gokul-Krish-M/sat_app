@@ -12,6 +12,7 @@ from app.core.security import (
     can_log_in,
     create_token,
     current_session,
+    owns_device,
     require_admin,
     verify_password,
 )
@@ -28,8 +29,8 @@ router = APIRouter(tags=["auth"])
 _BAD_LOGIN = "Wrong mobile number or password"
 
 
-@router.post("/auth/login", response_model=LoginOut)
-def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> LoginOut:
+def _password_login(body: LoginIn, request: Request, db: Session) -> User:
+    """Rate-limited mobile + password check shared by login and first-login 2FA setup."""
     try:
         mobile = normalize_mobile(body.mobile)
     except HTTPException:
@@ -52,29 +53,70 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> Log
             status.HTTP_403_FORBIDDEN,
             "Login is blocked for this account (no own phone). Use a shared phone or ask the admin.",
         )
+    return user
+
+
+@router.post("/auth/login", response_model=LoginOut)
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> LoginOut:
+    """Anyone may log in on any phone. The first phone an employee logs in on becomes
+    their registered phone, the only one they can clock in on (until the admin resets
+    it). On other phones they can view their attendance. Admins also need a Google
+    Authenticator code every time (and link it at their first login)."""
+    user = _password_login(body, request, db)
+    step = totp.check_login(db, user, body.totp_code)
 
     device = db.scalar(select(Device).where(Device.device_id == body.device_id))
-    if device and device.owner_user_id != user.id:
-        # The owner's name is not revealed to whoever holds the phone.
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "This phone is registered to another employee. Ask the admin to reset it.",
-        )
-    if not device:
-        # Employees get exactly one phone; admins may use several (e.g. phone + tablet).
-        if user.role != Role.ADMIN and user.devices:
-            raise HTTPException(
-                status.HTTP_403_FORBIDDEN,
-                "You already have a registered phone. Ask the admin to reset it.",
-            )
-        device = Device(device_id=body.device_id, owner_user_id=user.id, model=body.device_model)
+    # Employees get exactly one phone; admins may use several (e.g. phone + tablet).
+    may_register = user.role == Role.ADMIN or not user.devices
+    if device is None:
+        device = Device(device_id=body.device_id, model=body.device_model,
+                        owner_user_id=user.id if may_register else None)
         db.add(device)
-        db.commit()
-        db.refresh(device)
+    elif device.owner_user_id is None and may_register:
+        device.owner_user_id = user.id
+        device.registered_at = utcnow()
+    db.flush()
+    if step is not None:
+        totp.start_grace(user, device.id)
+    db.commit()
+    db.refresh(device)
+    return _login_out(user, device, create_token(user, device.id))
 
-    return LoginOut(
-        token=create_token(user, device.id), user=user_out(user), device=device_out(device)
-    )
+
+def _login_out(user: User, device: Device, token: str) -> LoginOut:
+    can_clock = device.owner_user_id == user.id
+    note = ""
+    if not can_clock and user.role != Role.ADMIN:
+        note = ("This phone is registered to another employee. You can see your attendance "
+                "here, but clock in and out on your own phone."
+                if device.owner_user_id is not None else
+                "This is not your registered phone. You can see your attendance here, but "
+                "clock in and out on your own phone. Changed phones? Ask the admin to reset "
+                "your old one.")
+    return LoginOut(token=token, user=user_out(user), device=device_out(device),
+                    can_clock=can_clock, clock_note=note)
+
+
+@router.post("/auth/login/2fa-setup", response_model=TotpSetupOut)
+def login_totp_setup(body: LoginIn, request: Request,
+                     db: Session = Depends(get_db)) -> TotpSetupOut:
+    """First login of an admin without Google Authenticator: the secret to link (shown
+    as a QR code / link). Logging in with its first code links it (see totp.check_login).
+    Once linked, this is refused: moving it to a new phone needs the old one's code
+    (menu → Google Authenticator, or the reset_2fa script)."""
+    user = _password_login(body, request, db)
+    if user.role != Role.ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admins use Google Authenticator")
+    if user.totp_secret:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Google Authenticator is already linked. Enter its code to log in.",
+                            headers={totp.HEADER: "code_required"})
+    if not user.totp_pending_secret:
+        user.totp_pending_secret = totp.new_secret()
+        db.commit()
+    secret = user.totp_pending_secret
+    account = f"{user.name} ({user.mobile})" if user.mobile else user.name
+    return TotpSetupOut(secret=secret, otpauth_uri=totp.otpauth_uri(secret, account))
 
 
 def _check_login_rate(db: Session, keys: list[str]) -> None:
@@ -98,9 +140,9 @@ def _check_login_rate(db: Session, keys: list[str]) -> None:
 
 @router.get("/auth/me", response_model=LoginOut)
 def me(sess: Session_ = Depends(current_session)) -> LoginOut:
-    return LoginOut(
-        token="", user=user_out(sess.user), device=device_out(sess.device)
-    )
+    if sess.user.role == Role.ADMIN:
+        require_admin(sess)  # an admin without Google Authenticator must log in again
+    return _login_out(sess.user, sess.device, "")
 
 
 # ---------------------------------------------------------------- Google Authenticator
@@ -168,7 +210,7 @@ def user_photo(
     allowed = (
         is_admin
         or sess.user.id == target.id
-        or (sess.device.is_shared and not target.has_phone)
+        or (sess.device.is_shared and owns_device(sess) and not target.has_phone)
     )
     if not allowed:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed")

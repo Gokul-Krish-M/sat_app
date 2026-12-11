@@ -20,7 +20,25 @@ Future<void> ensureLocationPermission() async {
   } catch (_) {}
 }
 
-/// Best effort; collected now for phase-2 geo-fencing, never blocks clock-in.
+/// Why location can't be read right now, or null if it can.
+Future<String?> _locationProblem() async {
+  try {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      return 'Location is off. Turn on location (GPS) to clock in at the office.';
+    }
+    var p = await Geolocator.checkPermission();
+    if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
+    if (p == LocationPermission.denied || p == LocationPermission.deniedForever) {
+      return 'Allow location for SAT Clock-in (phone Settings → Apps → SAT Clock-in → '
+          'Permissions) to clock in at the office.';
+    }
+    return null;
+  } catch (_) {
+    return 'Location is not available on this phone.';
+  }
+}
+
+/// Current position, or null. Never throws.
 Future<Position?> _tryPosition() async {
   try {
     final p = await Geolocator.checkPermission();
@@ -50,18 +68,41 @@ Future<void> runClockFlow(BuildContext context, ApiClient api, {AppUser? forUser
     return;
   }
   if (!context.mounted) return;
+  // Offices are set up: clock-in only works from inside one, so check location first
+  // rather than after the face photo.
+  if (challenge.locationRequired) {
+    final problem = await _locationProblem();
+    if (problem != null) {
+      if (!context.mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ClockResultScreen(result: Future<ClockResult>.error(problem)),
+      ));
+      return;
+    }
+    if (!context.mounted) return;
+  }
   final position = _tryPosition();
   final capture = await Navigator.of(context).push<CaptureResult>(MaterialPageRoute(
     builder: (_) => FaceCaptureScreen(
       personName: forUser?.name,
       personPhoto: forUser == null ? null : AuthImage(api, forUser.photoPath),
-      action: challenge.action == 'blink' ? Challenge.blink : Challenge.smile,
+      action: switch (challenge.action) {
+        'blink' => Challenge.blink,
+        'smile' => Challenge.smile,
+        _ => Challenge.none,
+      },
     ),
   ));
   if (capture == null || !context.mounted) return;
 
   final future = () async {
-    final pos = await position.timeout(const Duration(seconds: 3), onTimeout: () => null);
+    // A GPS fix can take a while indoors; wait longer when it is required.
+    final pos = await position.timeout(Duration(seconds: challenge.locationRequired ? 12 : 3),
+        onTimeout: () => null);
+    if (challenge.locationRequired && pos == null) {
+      throw ApiException(0, 'Could not get your location. Step near a window or outside '
+          'for a moment and try again.');
+    }
     return api.clock(
       challengeId: challenge.id,
       image: capture.photos.first,
@@ -101,7 +142,11 @@ class _ClockResultScreenState extends State<ClockResultScreen> {
       _autoClose();
     }).catchError((Object e) {
       if (!mounted) return;
-      setState(() => _error = e is ApiException ? e.message : 'Something went wrong');
+      setState(() => _error = switch (e) {
+            ApiException() => e.message,
+            String() => e,
+            _ => 'Something went wrong',
+          });
       HapticFeedback.vibrate();
       _autoClose();
     });

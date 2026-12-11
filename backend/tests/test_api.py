@@ -28,19 +28,46 @@ def test_employee_cannot_use_admin_endpoints(client, admin):
                       headers=emp).status_code == 403
 
 
-def test_phone_bound_to_one_employee(client, admin):
+def test_any_phone_logs_in_but_only_the_own_phone_clocks(client, admin):
     make_employee(client, admin, "9000000001", "Asha")
     make_employee(client, admin, "9000000002", "Bala")
-    login(client, "9000000001", "secret12", "asha-phone")
-    # Another employee can't use Asha's phone
-    r = client.post("/auth/login", json={"mobile": "9000000002", "password": "secret12",
-                                         "device_id": "asha-phone"})
-    assert r.status_code == 403 and "another employee" in r.json()["detail"]
-    assert "Asha" not in r.json()["detail"]
-    # Asha can't register a second phone
-    r = client.post("/auth/login", json={"mobile": "9000000001", "password": "secret12",
-                                         "device_id": "asha-phone-2"})
-    assert r.status_code == 403
+    asha, data = login(client, "9000000001", "secret12", "asha-phone")
+    assert data["can_clock"] is True and data["clock_note"] == ""
+    assert clock(client, asha, "Asha").json()["accepted"] is True
+
+    # Bala logs in on Asha's phone: allowed, can view, can't clock
+    bala, data = login(client, "9000000002", "secret12", "asha-phone")
+    assert data["can_clock"] is False and "registered to another employee" in data["clock_note"]
+    assert "Asha" not in data["clock_note"]
+    assert client.get("/attendance/me/history", headers=bala).status_code == 200
+    r = get_challenge(client, bala)
+    assert r.status_code == 403 and "own registered phone" in r.json()["detail"]
+    # ...and that didn't take the phone from Asha, or register a phone for Bala
+    assert client.get("/auth/me", headers=asha).json()["can_clock"] is True
+    phones = client.get("/admin/devices", headers=admin).json()
+    assert {p["owner_name"] for p in phones} >= {"Asha"} and "Bala" not in {
+        p["owner_name"] for p in phones}
+
+    # Asha on a second phone: can log in and view, clocks only on her own
+    asha2, data = login(client, "9000000001", "secret12", "asha-phone-2")
+    assert data["can_clock"] is False and "not your registered phone" in data["clock_note"]
+    assert get_challenge(client, asha2).status_code == 403
+    assert len(client.get("/admin/devices", headers=admin).json()) == 2  # admin + Asha
+
+    # Bala's own first phone registers to him
+    bala2, data = login(client, "9000000002", "secret12", "bala-phone")
+    assert data["can_clock"] is True
+    assert get_challenge(client, bala2).status_code == 200
+
+
+def test_reset_phone_moves_clock_in_to_the_new_one(client, admin):
+    make_employee(client, admin, "9000000001", "Asha")
+    _, data = login(client, "9000000001", "secret12", "asha-phone")
+    login(client, "9000000001", "secret12", "asha-new-phone")  # view only for now
+    client.delete(f"/admin/devices/{data['device']['id']}", headers=admin)
+    new, data = login(client, "9000000001", "secret12", "asha-new-phone")
+    assert data["can_clock"] is True
+    assert get_challenge(client, new).status_code == 200
 
 
 def test_device_reset_invalidates_token_and_allows_new_phone(client, admin):
@@ -243,3 +270,24 @@ def test_admin_phones_cannot_be_shared(client, admin):
     # Turning it off is always allowed
     assert client.patch(f"/admin/devices/{dev['id']}", json={"is_shared": False},
                         headers=admin).status_code == 200
+
+
+def test_clock_out_and_back_in_several_times_a_day(client, admin, monkeypatch):
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "clock_cooldown_seconds", 0)
+    make_employee(client, admin, "9000000001", "Asha")
+    asha, _ = login(client, "9000000001", "secret12", "asha-phone")
+    status = client.get("/attendance/me/status", headers=asha).json()
+    assert status == {"clocked_in": False, "next_type": "IN", "since": None}
+
+    types = [clock(client, asha, "Asha").json()["type"] for _ in range(5)]
+    assert types == ["IN", "OUT", "IN", "OUT", "IN"]  # out for an errand, back, again
+    status = client.get("/attendance/me/status", headers=asha).json()
+    assert status["clocked_in"] is True and status["next_type"] == "OUT"
+    assert status["since"] is not None
+    today = client.get("/attendance/me/today", headers=asha).json()
+    assert [e["type"] for e in today] == types
+
+    assert clock(client, asha, "Asha").json()["type"] == "OUT"
+    assert client.get("/attendance/me/status", headers=asha).json()["clocked_in"] is False

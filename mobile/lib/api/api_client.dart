@@ -93,15 +93,29 @@ class ApiClient {
 
   // ---------- auth ----------
 
-  Future<(String, AppUser, AppDevice)> login(
+  /// Admins also send [totpCode] (Google Authenticator, every login). Without it the
+  /// server answers with ApiException.twoFactor "code_required" or "setup_required".
+  Future<LoginInfo> login(String mobile, String password, String deviceId, String deviceModel,
+          {String? totpCode}) async =>
+      LoginInfo.fromJson(await _json('POST', '/auth/login', {
+        'mobile': mobile,
+        'password': password,
+        'device_id': deviceId,
+        'device_model': deviceModel,
+        'totp_code': ?totpCode,
+      }));
+
+  /// First admin login without Google Authenticator: the key to link.
+  /// Returns (secret, otpauth URI for the QR code).
+  Future<(String, String)> loginTotpSetup(
       String mobile, String password, String deviceId, String deviceModel) async {
-    final j = await _json('POST', '/auth/login', {
+    final j = await _json('POST', '/auth/login/2fa-setup', {
       'mobile': mobile,
       'password': password,
       'device_id': deviceId,
       'device_model': deviceModel,
     });
-    return (j['token'] as String, AppUser.fromJson(j['user']), AppDevice.fromJson(j['device']));
+    return (j['secret'] as String, j['otpauth_uri'] as String);
   }
 
   /// Start linking Google Authenticator. Returns (secret, otpauth URI for the QR code).
@@ -114,14 +128,11 @@ class ApiClient {
   Future<AppUser> totpConfirm(String code) async =>
       AppUser.fromJson(await _json('POST', '/auth/2fa/confirm', {'code': code}));
 
-  Future<(AppUser, AppDevice)> me() async {
-    final j = await _get('/auth/me');
-    return (AppUser.fromJson(j['user']), AppDevice.fromJson(j['device']));
-  }
+  Future<LoginInfo> me() async => LoginInfo.fromJson(await _get('/auth/me'));
 
   // ---------- attendance ----------
 
-  /// Step 1 of clocking in: the server picks the blink/smile action.
+  /// Step 1 of clocking in: the server picks the blink/smile action ("none" when off).
   Future<LivenessChallenge> challenge({int? forUserId}) async =>
       LivenessChallenge.fromJson(await _json('POST', '/attendance/challenge', {
         'for_user_id': ?forUserId,
@@ -160,6 +171,9 @@ class ApiClient {
       (await _get('/attendance/me/day', {'day': _ymd.format(day)}) as List)
           .map((e) => AttendanceEvent.fromJson(e))
           .toList();
+
+  /// Clocked in right now (also for a night shift that started yesterday)?
+  Future<ClockStatus> myStatus() async => ClockStatus.fromJson(await _get('/attendance/me/status'));
 
   Future<List<AttendanceEvent>> myToday() async =>
       (await _get('/attendance/me/today') as List).map((e) => AttendanceEvent.fromJson(e)).toList();
@@ -275,6 +289,23 @@ class ApiClient {
 
   Future<void> deleteHoliday(int id, {String? totp}) =>
       _delete('/admin/salary/holidays/$id', totp: totp);
+
+  // ---------- clock-in rules & offices ----------
+
+  Future<ClockSettings> clockSettings() async =>
+      ClockSettings.fromJson(await _get('/admin/clock-settings'));
+
+  Future<ClockSettings> setLivenessRequired(bool on) async => ClockSettings.fromJson(
+      await _json('PUT', '/admin/clock-settings', {'liveness_required': on}));
+
+  Future<List<Office>> offices() async =>
+      (await _get('/admin/offices') as List).map((o) => Office.fromJson(o)).toList();
+
+  Future<Office> saveOffice(Office o) async => Office.fromJson(o.id == null
+      ? await _json('POST', '/admin/offices', o.toJson())
+      : await _json('PUT', '/admin/offices/${o.id}', o.toJson()));
+
+  Future<void> deleteOffice(int id) => _delete('/admin/offices/$id');
 
   /// Returns (filename, bytes) of one month's attendance sheet (register layout).
   Future<(String, Uint8List)> attendanceCsv(int year, int month) async {

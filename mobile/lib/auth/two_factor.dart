@@ -133,10 +133,18 @@ Future<String?> _offerSetup(BuildContext context, ApiClient api) async {
 }
 
 /// Link (or replace) this admin's Google Authenticator. Pops the linking code when linked.
+///
+/// At an admin's first login ([secret], [uri] and [onLink] given) the password step is
+/// skipped, and the first code is checked by logging in with it ([onLink]).
 class TwoFactorSetupScreen extends StatefulWidget {
-  const TwoFactorSetupScreen({super.key, required this.api, this.alreadyLinked = false});
+  const TwoFactorSetupScreen(
+      {super.key, required this.api, this.alreadyLinked = false, this.secret, this.uri,
+      this.onLink});
   final ApiClient api;
   final bool alreadyLinked;
+  final String? secret;
+  final String? uri;
+  final Future<void> Function(String code)? onLink;
 
   @override
   State<TwoFactorSetupScreen> createState() => _TwoFactorSetupScreenState();
@@ -147,7 +155,8 @@ class _TwoFactorSetupScreenState extends State<TwoFactorSetupScreen> {
   final _oldCode = TextEditingController();
   final _code = TextEditingController();
   late bool _needsOldCode = widget.alreadyLinked;
-  String? _secret, _uri, _error;
+  late String? _secret = widget.secret, _uri = widget.uri;
+  String? _error;
   bool _busy = false;
 
   @override
@@ -188,6 +197,11 @@ class _TwoFactorSetupScreenState extends State<TwoFactorSetupScreen> {
       });
 
   Future<void> _confirm() => _run(() async {
+        if (widget.onLink != null) {
+          await widget.onLink!(_code.text); // logs in; throws on a wrong code
+          if (mounted) Navigator.of(context).pop(_code.text);
+          return;
+        }
         await widget.api.totpConfirm(_code.text);
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -257,6 +271,15 @@ class _TwoFactorSetupScreenState extends State<TwoFactorSetupScreen> {
       ];
 
   List<Widget> _linkStep() => [
+        if (widget.onLink != null) ...[
+          Text('Admins log in with a code from Google Authenticator. Link it once now; '
+              'after this, every login asks for its 6-digit code.',
+              style: Theme.of(context).textTheme.bodyLarge),
+          const SizedBox(height: 4),
+          Text('Install Google Authenticator from the Play Store first if you don\'t have it.',
+              style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 16),
+        ],
         Text('1. Add this account to Google Authenticator',
             style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),

@@ -63,8 +63,9 @@ def current_session(
         raise unauthorized
     user = db.get(User, user_id)
     device = db.get(Device, device_pk)
-    # Device reset by admin, or reassigned -> token is no longer valid.
-    if not user or not can_log_in(user) or not device or device.owner_user_id != user.id:
+    # Device reset by admin -> token is no longer valid. (A phone registered to someone
+    # else is fine: anyone may log in on any phone; clock-in checks owns_device().)
+    if not user or not can_log_in(user) or not device:
         raise unauthorized
     # Password changed or account deactivated since this token was issued.
     if version != user.token_version:
@@ -82,7 +83,19 @@ def can_log_in(user: User) -> bool:
     return user.active and (user.has_phone or user.role == Role.ADMIN)
 
 
+def owns_device(sess: Session_) -> bool:
+    """The phone in use is registered to the logged-in user (clock-in works on it)."""
+    return sess.device.owner_user_id == sess.user.id
+
+
 def require_admin(sess: Session_ = Depends(current_session)) -> Session_:
+    from app.core import totp
+
     if sess.user.role != Role.ADMIN:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin only")
+    if totp.LOGIN_REQUIRED and not sess.user.totp_secret:
+        # Logged in before Google Authenticator became required at login: log in again,
+        # which walks through linking it.
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED,
+                            "Log in again to set up Google Authenticator.")
     return sess

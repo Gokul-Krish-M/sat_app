@@ -6,6 +6,8 @@ import '../auth/session.dart';
 import '../auth/two_factor.dart';
 import '../clock/face_capture_screen.dart';
 import '../widgets/auth_image.dart';
+import '../widgets/search_field.dart';
+import 'admin_menu.dart';
 import 'employee_day_screen.dart';
 
 const _enrollPhotoCount = 3;
@@ -21,6 +23,7 @@ class EmployeesScreen extends StatefulWidget {
 class _EmployeesScreenState extends State<EmployeesScreen> {
   late Future<List<AppUser>> _list;
   bool _showInactive = false;
+  String _query = '';
 
   ApiClient get _api => widget.session.api;
 
@@ -127,6 +130,11 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Employees'),
+        bottom: SearchBarBottom(
+          hint: 'Search name, EMP number or mobile',
+          onChanged: (q) => setState(() => _query = q),
+        ),
+        actions: [AdminMenu(session: widget.session)],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _addOrEdit(),
@@ -139,7 +147,10 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
           if (snap.hasError) return Center(child: Text('${snap.error}'));
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           final removed = snap.data!.where((u) => !u.active).length;
-          final users = snap.data!.where((u) => _showInactive || u.active).toList();
+          final users = snap.data!
+              .where((u) => _showInactive || u.active)
+              .where((u) => matchesQuery(_query, [u.name, u.empCode, u.mobile]))
+              .toList();
           return RefreshIndicator(
             onRefresh: () async {
               _load();
@@ -161,6 +172,11 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                     ),
                   ),
                 for (final u in users) _tile(u),
+                if (users.isEmpty && _query.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Text('No employee matches "$_query"', textAlign: TextAlign.center),
+                  ),
               ],
             ),
           );

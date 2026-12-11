@@ -34,6 +34,9 @@ DIGITS = 6
 # Accept the previous and next code too (phone clock drift / typing time).
 WINDOW = 1
 HEADER = "X-2FA"
+# Admins enter a code at every login (and link the authenticator at their first one).
+# Tests switch it off except where they cover it.
+LOGIN_REQUIRED = True
 
 # Request header holding the code, for endpoints that need confirmation.
 TotpCode = Annotated[str | None, Header(alias="X-TOTP-Code", max_length=16)]
@@ -159,3 +162,52 @@ def enforce(db: Session, user: User, code: str | None, grace_device: int | None 
         user.totp_verified_until = _utcnow() + timedelta(minutes=grace)
         user.totp_verified_device = grace_device
     clear_failures(db, user)
+
+
+def check_login(db: Session, user: User, code: str | None) -> int | None:
+    """Admin login: require a code from the linked authenticator, or, while it is not
+    linked yet, the first code of the one being set up (which links it).
+
+    Returns the accepted time step, or None when no code is needed. Raises with the
+    X-2FA header: setup_required (link it first: /auth/login/2fa-setup), code_required,
+    invalid, locked. The caller commits."""
+    if not LOGIN_REQUIRED or user.role != Role.ADMIN:
+        return None
+    secret = user.totp_secret or user.totp_pending_secret
+    if not user.totp_secret and not (code and secret):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Admins need Google Authenticator. Link it now to finish logging in.",
+            headers={HEADER: "setup_required"},
+        )
+    if not code:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Enter the 6-digit code from Google Authenticator.",
+            headers={HEADER: "code_required"},
+        )
+    check_rate(db, user)
+    step = matching_step(secret, code, user.totp_last_step if user.totp_secret else None)
+    if step is None:
+        record_failure(db, user)
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Wrong or already used code. Check the phone's time is automatic, wait for "
+            "the next code and try again.",
+            headers={HEADER: "invalid"},
+        )
+    if not user.totp_secret:  # first code of a new authenticator: link it
+        user.totp_secret = secret
+        user.totp_pending_secret = None
+    user.totp_last_step = step
+    clear_failures(db, user)
+    return step
+
+
+def start_grace(user: User, device_id: int) -> None:
+    """A code was just entered on this phone: salary changes from it need no new code
+    for TOTP_GRACE_MINUTES (so logging in isn't followed by a second code at once)."""
+    grace = get_settings().totp_grace_minutes
+    if grace > 0:
+        user.totp_verified_until = _utcnow() + timedelta(minutes=grace)
+        user.totp_verified_device = device_id

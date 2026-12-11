@@ -89,13 +89,17 @@ class Device(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     device_id: Mapped[str] = mapped_column(String(128), unique=True, index=True)
-    owner_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    # The employee this phone is registered to: the only one who can clock in on it.
+    # None: a phone someone logged in on without registering it (they already have a
+    # registered phone); it can be used to view attendance, not to clock in.
+    owner_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True,
+                                                      nullable=True)
     model: Mapped[str] = mapped_column(String(120), default="")
     # Shared phones may clock in staff who have no phone of their own.
     is_shared: Mapped[bool] = mapped_column(Boolean, default=False)
     registered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
-    owner: Mapped[User] = relationship(back_populates="devices")
+    owner: Mapped[User | None] = relationship(back_populates="devices")
 
 
 class FaceEncoding(Base):
@@ -154,6 +158,35 @@ class LivenessChallenge(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ClockSettings(Base):
+    """Company-wide clock-in rules, one row (id 1), changed by admins in the app."""
+
+    __tablename__ = "clock_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # Ask for a blink or smile on camera before accepting the face. Off: the face match
+    # alone decides (staff found the actions annoying); a held-up photo can then pass.
+    liveness_required: Mapped[bool] = mapped_column(Boolean, default=False,
+                                                    server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class Office(Base):
+    """A place staff may clock in from (geo-fence). With no active office, clock-in
+    works anywhere; with one or more, only within an office's radius."""
+
+    __tablename__ = "offices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    lat: Mapped[float] = mapped_column(Double)
+    lng: Mapped[float] = mapped_column(Double)
+    radius_m: Mapped[int] = mapped_column(Integer)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class LoginFailure(Base):

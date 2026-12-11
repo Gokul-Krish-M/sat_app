@@ -2,9 +2,9 @@
 
 Usage:  python -m scripts.reset_2fa ADMIN01
 
-The admin then links a new authenticator in the app (Attendance tab → menu
-(⋮) → Google Authenticator). Until then they can't change salaries or admins. Every
-existing login of that admin is ended, so a stolen session can't relink it.
+The admin links a new authenticator at their next login (the app walks them through
+it; admins can't log in without one). Every existing login of that admin is ended, so a
+stolen session can't relink it.
 """
 
 import sys

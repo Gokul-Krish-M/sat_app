@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../admin/admin_menu.dart';
 import '../api/api_client.dart';
 import '../api/models.dart';
 import '../auth/session.dart';
+import '../widgets/search_field.dart';
 import 'holidays_screen.dart';
 import 'salary_math.dart';
 import 'salary_models.dart';
@@ -78,34 +80,7 @@ class _SalaryHomeState extends State<SalaryHome> {
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (c) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.7),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Row(children: [
-                Text('Add to payroll', style: Theme.of(c).textTheme.titleLarge),
-                const Spacer(),
-                Text('${candidates.length} not on payroll',
-                    style: Theme.of(c).textTheme.bodySmall),
-              ]),
-            ),
-            Flexible(
-              child: ListView(shrinkWrap: true, children: [
-                for (final u in candidates)
-                  ListTile(
-                    leading: _Initials(u.name),
-                    title: Text(u.name),
-                    subtitle: Text(u.empCode),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.pop(c, u),
-                  ),
-              ]),
-            ),
-          ]),
-        ),
-      ),
+      builder: (c) => _PayrollPicker(candidates: candidates),
     );
     if (picked == null || !mounted) return;
     final saved = await editRates(context, api: _api, userId: picked.id, name: picked.name);
@@ -122,6 +97,10 @@ class _SalaryHomeState extends State<SalaryHome> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Payroll'),
+        bottom: SearchBarBottom(
+          hint: 'Search name or EMP number',
+          onChanged: (q) => setState(() => _query = q),
+        ),
         actions: [
           TextButton.icon(
             icon: const Icon(Icons.event),
@@ -129,7 +108,7 @@ class _SalaryHomeState extends State<SalaryHome> {
             onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => HolidaysScreen(api: _api))),
           ),
-          const SizedBox(width: 4),
+          AdminMenu(session: widget.session),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -150,20 +129,14 @@ class _SalaryHomeState extends State<SalaryHome> {
           }
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           final emps = snap.data!;
-          final q = _query.trim().toLowerCase();
-          final shown = q.isEmpty
-              ? emps
-              : emps
-                  .where((e) =>
-                      e.name.toLowerCase().contains(q) || e.empCode.toLowerCase().contains(q))
-                  .toList();
+          final shown =
+              emps.where((e) => matchesQuery(_query, [e.name, e.empCode])).toList();
           return RefreshIndicator(
             onRefresh: _reload,
             child: PayrollList(
               employees: shown,
               total: emps.length,
               onTap: _openSlip,
-              onSearch: emps.length > 6 ? (v) => setState(() => _query = v) : null,
             ),
           );
         },
@@ -366,6 +339,79 @@ class _EmployeeRow extends StatelessWidget {
           const SizedBox(width: 4),
           Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
         ]),
+      ),
+    );
+  }
+}
+
+
+/// Bottom sheet: employees not on the payroll yet, with a search box.
+class _PayrollPicker extends StatefulWidget {
+  const _PayrollPicker({required this.candidates});
+  final List<AppUser> candidates;
+
+  @override
+  State<_PayrollPicker> createState() => _PayrollPickerState();
+}
+
+class _PayrollPickerState extends State<_PayrollPicker> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = widget.candidates
+        .where((u) => matchesQuery(_query, [u.name, u.empCode, u.mobile]))
+        .toList();
+    return Padding(
+      // Keep the search box above the keyboard.
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.7),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Row(children: [
+                Expanded(
+                  child: Text('Add to payroll', style: Theme.of(context).textTheme.titleLarge),
+                ),
+                Text('${widget.candidates.length} not on payroll',
+                    style: Theme.of(context).textTheme.bodySmall),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: TextField(
+                onChanged: (v) => setState(() => _query = v.trim()),
+                decoration: InputDecoration(
+                  hintText: 'Search name or EMP number',
+                  prefixIcon: const Icon(Icons.search),
+                  isDense: true,
+                  filled: true,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(28), borderSide: BorderSide.none),
+                ),
+              ),
+            ),
+            Flexible(
+              child: shown.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text('No employee matches "$_query"'),
+                    )
+                  : ListView(shrinkWrap: true, children: [
+                      for (final u in shown)
+                        ListTile(
+                          leading: _Initials(u.name),
+                          title: Text(u.name),
+                          subtitle: Text(u.empCode),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => Navigator.pop(context, u),
+                        ),
+                    ]),
+            ),
+          ]),
+        ),
       ),
     );
   }

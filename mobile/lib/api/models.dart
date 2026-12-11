@@ -31,7 +31,7 @@ class AppUser {
 class AppDevice {
   final int id;
   final bool isShared;
-  final int ownerUserId;
+  final int? ownerUserId; // null: not registered to anyone
   final String ownerName;
   final String ownerEmpCode;
   final bool ownerIsAdmin;
@@ -50,13 +50,17 @@ class AppDevice {
 /// Server-chosen liveness action for one clock attempt (single use, short-lived).
 class LivenessChallenge {
   final String id;
-  final String action; // "blink" / "smile"
+  final String action; // "blink" / "smile" / "none" (liveness turned off)
   final int framesRequired;
+
+  /// Offices are set up: the phone must send its location from inside one.
+  final bool locationRequired;
 
   LivenessChallenge.fromJson(Map<String, dynamic> j)
       : id = j['challenge_id'],
         action = j['action'],
-        framesRequired = j['frames_required'];
+        framesRequired = j['frames_required'],
+        locationRequired = j['location_required'] ?? false;
 }
 
 class ClockResult {
@@ -285,4 +289,70 @@ class ImportResult {
         days = j['days'],
         rows = (j['rows'] as List).map((r) => ImportRow.fromJson(r)).toList(),
         warnings = List<String>.from(j['warnings']);
+}
+
+/// Company clock-in rules (admin → Offices).
+class ClockSettings {
+  final bool livenessRequired;
+  final int activeOffices; // 0: clock-in works anywhere
+
+  ClockSettings.fromJson(Map<String, dynamic> j)
+      : livenessRequired = j['liveness_required'],
+        activeOffices = j['active_offices'];
+}
+
+/// A place staff may clock in from: within [radiusM] metres of (lat, lng).
+class Office {
+  final int? id;
+  final String name;
+  final double lat;
+  final double lng;
+  final int radiusM;
+  final bool active;
+
+  const Office({this.id, required this.name, required this.lat, required this.lng,
+      required this.radiusM, this.active = true});
+
+  Office.fromJson(Map<String, dynamic> j)
+      : id = j['id'],
+        name = j['name'],
+        lat = (j['lat'] as num).toDouble(),
+        lng = (j['lng'] as num).toDouble(),
+        radiusM = j['radius_m'],
+        active = j['active'];
+
+  Map<String, Object> toJson() =>
+      {'name': name, 'lat': lat, 'lng': lng, 'radius_m': radiusM, 'active': active};
+}
+
+/// Result of logging in (or of /auth/me when the app restarts).
+class LoginInfo {
+  final String token; // empty from /auth/me
+  final AppUser user;
+  final AppDevice device;
+
+  /// This phone is registered to the user: clock-in/out works here.
+  final bool canClock;
+
+  /// Why clock-in doesn't work on this phone (empty when it does).
+  final String clockNote;
+
+  LoginInfo.fromJson(Map<String, dynamic> j)
+      : token = j['token'] ?? '',
+        user = AppUser.fromJson(j['user']),
+        device = AppDevice.fromJson(j['device']),
+        canClock = j['can_clock'] ?? true,
+        clockNote = j['clock_note'] ?? '';
+}
+
+/// Clocked in right now? (Employees may clock out and back in any number of times.)
+class ClockStatus {
+  final bool clockedIn;
+  final DateTime? since; // the open IN, or the last OUT
+
+  ClockStatus(this.clockedIn, this.since);
+
+  ClockStatus.fromJson(Map<String, dynamic> j)
+      : clockedIn = j['clocked_in'] as bool,
+        since = _dt(j['since']);
 }

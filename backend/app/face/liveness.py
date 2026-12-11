@@ -35,6 +35,10 @@ class Action(StrEnum):
     SMILE = "smile"
 
 
+# Liveness turned off by the admin: no action, no frames; the face match alone decides.
+NO_ACTION = "none"
+
+
 # Stream frames the phone must send per action, in the order they were seen.
 #   blink: [eyes open, eyes closed, eyes open again]
 #   smile: [neutral face, smiling face]
@@ -44,6 +48,7 @@ _rng = random.SystemRandom()
 
 
 def pick_action() -> Action:
+    """A random action (only used while liveness is on)."""
     return _rng.choice(list(Action))
 
 

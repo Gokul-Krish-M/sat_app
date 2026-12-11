@@ -4,6 +4,8 @@ import 'package:intl/intl.dart';
 import '../api/api_client.dart';
 import '../api/models.dart';
 import '../auth/session.dart';
+import '../widgets/search_field.dart';
+import 'admin_menu.dart';
 
 /// Registered phones: mark 2-3 as shared (for staff without a phone),
 /// or reset one when an employee changes their phone.
@@ -17,6 +19,7 @@ class DevicesScreen extends StatefulWidget {
 
 class _DevicesScreenState extends State<DevicesScreen> {
   late Future<List<AppDevice>> _list;
+  String _query = '';
 
   ApiClient get _api => widget.session.api;
 
@@ -69,13 +72,23 @@ class _DevicesScreenState extends State<DevicesScreen> {
   Widget build(BuildContext context) {
     final myDevice = widget.session.device?.id;
     return Scaffold(
-      appBar: AppBar(title: const Text('Phones')),
+      appBar: AppBar(
+        title: const Text('Phones'),
+        bottom: SearchBarBottom(
+          hint: 'Search owner or EMP number',
+          onChanged: (q) => setState(() => _query = q),
+        ),
+        actions: [AdminMenu(session: widget.session)],
+      ),
       body: FutureBuilder(
         future: _list,
         builder: (context, snap) {
           if (snap.hasError) return Center(child: Text('${snap.error}'));
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-          final devices = snap.data!;
+          final devices = snap.data!
+              .where((d) => matchesQuery(_query, [d.ownerName, d.ownerEmpCode,
+                    d.isShared ? 'shared' : 'personal']))
+              .toList();
           return RefreshIndicator(
             onRefresh: () async {
               _load();
@@ -89,6 +102,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     '"Shared" for an employee\'s phone kept at work for this. Admin phones '
                     'open the admin app, so they can\'t be shared.'),
               ),
+              if (devices.isEmpty && _query.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Text('No phone matches "$_query"', textAlign: TextAlign.center),
+                ),
               for (final d in devices) ...[
                 // One row per phone: owner + status on the left, its own
                 // "Shared" switch and menu on the right of the same row.

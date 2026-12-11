@@ -11,6 +11,8 @@ class LoginIn(BaseModel):
     password: str = Field(max_length=128)
     device_id: str = Field(min_length=4, max_length=128)
     device_model: str = Field(default="", max_length=120)
+    # Admins: the current Google Authenticator code (every login).
+    totp_code: str | None = Field(default=None, max_length=16)
 
 
 class DeviceOut(BaseModel):
@@ -18,7 +20,7 @@ class DeviceOut(BaseModel):
     # The raw device id / OS string stay server-side; they are never shown to anyone.
     id: int
     is_shared: bool
-    owner_user_id: int
+    owner_user_id: int | None  # None: not registered to anyone (view-only phone)
     owner_name: str = ""
     owner_emp_code: str = ""
     owner_is_admin: bool = False
@@ -59,6 +61,10 @@ class LoginOut(BaseModel):
     token: str
     user: UserOut
     device: DeviceOut
+    # This phone is registered to the user: clock-in/out works here. False: the user
+    # can view their attendance, but clocks in on their own phone (see clock_note).
+    can_clock: bool = True
+    clock_note: str = ""
 
 
 class EmployeeCreate(BaseModel):
@@ -91,9 +97,18 @@ class ChallengeIn(BaseModel):
 
 class ChallengeOut(BaseModel):
     challenge_id: str
-    action: str  # "blink" / "smile": what the person must do on camera
+    action: str  # "blink" / "smile": what the person must do on camera; "none": nothing
     frames_required: int  # live frames to send with the final photo
     expires_at: datetime
+    # Offices are set up: the phone must send its location, from inside an office.
+    location_required: bool = False
+
+
+class ClockStatusOut(BaseModel):
+    """Is the employee clocked in now? next_type: the action the clock button does."""
+    clocked_in: bool
+    next_type: str  # IN / OUT
+    since: datetime | None  # local time of the open IN (clocked in) or the last OUT
 
 
 class ClockResult(BaseModel):
