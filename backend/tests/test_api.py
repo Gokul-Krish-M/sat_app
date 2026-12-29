@@ -4,7 +4,7 @@ from datetime import date, timedelta
 
 from app.db import SessionLocal
 from app.models import AttendanceEvent
-from tests.conftest import clock, face, get_challenge, login, make_employee, send_clock
+from tests.conftest import clock, enroll, face, get_challenge, login, make_employee, send_clock
 
 
 def age_events(seconds=120):
@@ -203,6 +203,58 @@ def test_remove_employee_deletes_face_data(client, admin):
     emps = client.get("/admin/employees", headers=admin).json()
     asha = next(u for u in emps if u["id"] == uid)
     assert asha["active"] is False and asha["enrolled"] is False
+
+
+def test_restore_removed_employee_end_to_end(client, admin):
+    uid = make_employee(client, admin, "9000000001", "Asha")
+    asha, _ = login(client, "9000000001", "secret12", "asha-phone")
+    assert clock(client, asha, "Asha").json()["accepted"] is True
+    emp_code = client.get("/admin/employees", headers=admin).json()[-1]["emp_code"]
+    assert client.delete(f"/admin/employees/{uid}", headers=admin).status_code == 204
+    assert client.post("/auth/login", json={"mobile": "9000000001", "password": "secret12",
+                                            "device_id": "asha-phone"}).status_code != 200
+
+    r = client.post(f"/admin/employees/{uid}/restore", headers=admin, json={})
+    assert r.status_code == 200, r.text
+    back = r.json()
+    assert back["active"] is True and back["enrolled"] is False
+    assert back["emp_code"] == emp_code and back["mobile"] == "9000000001"
+    # Tokens from before the removal stay dead
+    assert client.get("/attendance/me/history", headers=asha).status_code == 401
+    # Same password; a new phone becomes their registered phone
+    asha, data = login(client, "9000000001", "secret12", "asha-new-phone")
+    assert data["can_clock"] is True
+    # Face must be enrolled again before clocking in
+    r = clock(client, asha, "Asha")
+    assert not (r.status_code == 200 and r.json().get("accepted"))
+    assert enroll(client, admin, uid, "Asha").status_code == 200
+    age_events()
+    assert clock(client, asha, "Asha").json()["accepted"] is True
+    # Attendance from before the removal is still there
+    hist = client.get(f"/admin/attendance/{uid}/history", headers=admin)
+    assert hist.status_code == 200
+
+
+def test_restore_rules(client, admin):
+    uid = make_employee(client, admin, "9000000001", "Asha", enroll_face=False)
+    # Not removed: nothing to restore
+    assert client.post(f"/admin/employees/{uid}/restore", headers=admin,
+                       json={}).status_code == 409
+    client.delete(f"/admin/employees/{uid}", headers=admin)
+    # A new number that someone else already uses
+    make_employee(client, admin, "9000000003", "Bala", enroll_face=False)
+    r = client.post(f"/admin/employees/{uid}/restore", headers=admin,
+                    json={"mobile": "9000000003"})
+    assert r.status_code == 409 and "Bala" in r.json()["detail"]
+    emps = client.get("/admin/employees", headers=admin).json()
+    assert next(u for u in emps if u["id"] == uid)["active"] is False
+    # Restore with a new number and password
+    r = client.post(f"/admin/employees/{uid}/restore", headers=admin,
+                    json={"mobile": "9000000002", "password": "newpass12"})
+    assert r.status_code == 200 and r.json()["mobile"] == "9000000002"
+    login(client, "9000000002", "newpass12", "asha-phone")
+    assert client.post("/admin/employees/999/restore", headers=admin,
+                       json={}).status_code == 404
 
 
 # ---------- employee numbers & mobile login ----------

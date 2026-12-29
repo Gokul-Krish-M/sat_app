@@ -242,7 +242,10 @@ Never change the ID after the first release: phones and Google Play treat a new 
   person's enrollment photo (full photos are admin-only).
 * **Admin.** Attendance tab: Today / Yesterday / any date.
   Employees tab: add, enroll a face, edit, or remove. Removing someone deletes their face data and
-  keeps their attendance history.
+  keeps their attendance history. **Show removed employees** lists them; ⋮ → **Add back as
+  employee** re-hires one with the same employee number, history and salary rates (the mobile
+  number and password can be changed there). Enroll their face again; the first phone they log
+  in on becomes theirs. Bringing back an admin needs the Google Authenticator code.
 * **Attendance sheet (CSV).** Attendance tab → menu (⋮):
   * **Download attendance (CSV)**: one month in the register layout. There is one row per
     employee: `NAMES`, then `1 in, 1 out, 1 diff, 1 shift, 1 overtime` for each day, then

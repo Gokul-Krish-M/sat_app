@@ -222,6 +222,16 @@ class ApiClient {
   Future<void> removeEmployee(int id, {String? totp}) =>
       _delete('/admin/employees/$id', totp: totp);
 
+  /// Brings back a removed employee (same employee number, history and salary rates).
+  /// [mobile] / [password] replace the old ones only when given.
+  Future<AppUser> restoreEmployee(int id,
+      {String? mobile, String? password, String? totp}) async {
+    return AppUser.fromJson(await _json('POST', '/admin/employees/$id/restore', {
+      'mobile': ?mobile,
+      'password': ?password,
+    }, totp: totp));
+  }
+
   Future<AppUser> enroll(int id, List<Uint8List> photos) async =>
       AppUser.fromJson(await _multipart('/admin/employees/$id/enroll', {}, {'photos': photos}));
 

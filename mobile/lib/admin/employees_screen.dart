@@ -125,6 +125,32 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     }
   }
 
+  Future<void> _restore(AppUser u) async {
+    final restored = await showDialog<AppUser>(
+      context: context,
+      builder: (_) => _RestoreDialog(api: _api, user: u),
+    );
+    if (restored == null || !mounted) return;
+    setState(() => _showInactive = false); // back to the normal list, where they now are
+    _load();
+    _snack('${restored.name} is an employee again (${restored.empCode})');
+    if (restored.isAdmin) return; // admins are not enrolled
+    // Their face data was deleted at removal: without it they can't clock in.
+    final enrollNow = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Enroll ${restored.name}\'s face now?'),
+        content: const Text('Their face data was deleted when they were removed. '
+            'They can clock in again once their face is enrolled.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Later')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Enroll')),
+        ],
+      ),
+    );
+    if (enrollNow == true && mounted) await _enroll(restored);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -147,8 +173,9 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
           if (snap.hasError) return Center(child: Text('${snap.error}'));
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           final removed = snap.data!.where((u) => !u.active).length;
+          // The chip switches between current staff and only the removed ones.
           final users = snap.data!
-              .where((u) => _showInactive || u.active)
+              .where((u) => _showInactive ? !u.active : u.active)
               .where((u) => matchesQuery(_query, [u.name, u.empCode, u.mobile]))
               .toList();
           return RefreshIndicator(
@@ -159,7 +186,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
             child: ListView(
               padding: const EdgeInsets.only(bottom: 88),
               children: [
-                if (removed > 0)
+                if (removed > 0 || _showInactive)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                     child: Align(
@@ -171,7 +198,17 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                       ),
                     ),
                   ),
+                if (_showInactive && users.isNotEmpty)
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Text('Tap ⋮ → "Add back as employee" to re-hire someone.'),
+                  ),
                 for (final u in users) _tile(u),
+                if (_showInactive && users.isEmpty && _query.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(32),
+                    child: Text('No removed employees', textAlign: TextAlign.center),
+                  ),
                 if (users.isEmpty && _query.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.all(32),
@@ -194,28 +231,29 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
       if (!u.isAdmin && u.active) u.enrolled ? 'Face enrolled' : 'Face not enrolled',
       if (!u.active) 'Removed',
     ];
+    final muted = Theme.of(context).disabledColor;
     return ListTile(
-      enabled: u.active,
       leading: Avatar(_api, u.enrolled ? u.photoPath : null),
-      title: Text(u.name),
+      title: Text(u.name, style: u.active ? null : TextStyle(color: muted)),
       subtitle: Text(tags.join(' · ')),
       // Every action is a labelled menu item: no icons to guess.
       trailing: PopupMenuButton<String>(
         tooltip: 'Actions',
-        // History stays available after removal (payroll records are kept).
-        enabled: u.active || !u.isAdmin,
         onSelected: (v) => switch (v) {
           'history' => openEmployeeHistory(context, _api, u.id, u.name),
           'face' => _enroll(u),
           'edit' => _addOrEdit(u),
+          'restore' => _restore(u),
           _ => _remove(u),
         },
         itemBuilder: (_) => [
+          // History stays available after removal (payroll records are kept).
           if (!u.isAdmin) _item('history', Icons.history, 'Attendance history'),
           if (u.active && !u.isAdmin)
             _item('face', Icons.face, u.enrolled ? 'Re-enroll face' : 'Enroll face'),
           if (u.active) _item('edit', Icons.edit, 'Edit details'),
           if (u.active) _item('remove', Icons.person_remove, 'Remove (left company)'),
+          if (!u.active) _item('restore', Icons.person_add_alt_1, 'Add back as employee'),
         ],
       ),
     );
@@ -226,6 +264,115 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
         child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]),
       );
 
+}
+
+/// Re-hire a removed employee: same employee number, attendance history and salary
+/// rates. The mobile number can be changed (e.g. they have a new SIM) and the old
+/// password kept or replaced.
+class _RestoreDialog extends StatefulWidget {
+  const _RestoreDialog({required this.api, required this.user});
+  final ApiClient api;
+  final AppUser user;
+
+  @override
+  State<_RestoreDialog> createState() => _RestoreDialogState();
+}
+
+class _RestoreDialogState extends State<_RestoreDialog> {
+  final _form = GlobalKey<FormState>();
+  late final _mobile = TextEditingController(text: widget.user.mobile);
+  final _password = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  AppUser get _u => widget.user;
+  bool get _hasPhone => _u.hasPhone || _u.isAdmin;
+  bool get _needsPassword => _hasPhone && !_u.hasPassword;
+
+  Future<void> _save() async {
+    if (!_form.currentState!.validate()) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final mobile = _mobile.text.trim();
+    final changedMobile = mobile.isNotEmpty && mobile != (_u.mobile ?? '');
+    try {
+      // Bringing back an admin asks for a Google Authenticator code (server decides).
+      final restored = await withTwoFactor(
+        context,
+        widget.api,
+        (code) => widget.api.restoreEmployee(_u.id,
+            mobile: changedMobile ? mobile : null,
+            password: _password.text.isEmpty ? null : _password.text,
+            totp: code),
+        purpose: 'Restore admin ${_u.name}',
+      );
+      if (restored != null && mounted) Navigator.of(context).pop(restored);
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Add ${_u.name} back?'),
+      content: Form(
+        key: _form,
+        child: SingleChildScrollView(
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${_u.empCode} becomes active again with their past attendance and '
+                    'salary rates. Their face must be enrolled again, and the first phone '
+                    'they log in on becomes their phone.'),
+                TextFormField(
+                  controller: _mobile,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(
+                    labelText: _hasPhone ? 'Mobile number (login)' : 'Mobile number (optional)',
+                  ),
+                  validator: (v) {
+                    final digits = (v ?? '').replaceAll(RegExp(r'\D'), '');
+                    if (digits.isEmpty) return _hasPhone ? 'Required' : null;
+                    if (digits.length < 10) return 'Enter a 10-digit number';
+                    return null;
+                  },
+                ),
+                if (_hasPhone)
+                  TextFormField(
+                    controller: _password,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                        labelText: _needsPassword ? 'Password' : 'New password (optional)',
+                        helperText:
+                            _needsPassword ? null : 'Leave empty to keep the old password'),
+                    validator: (v) {
+                      final s = v ?? '';
+                      if (_needsPassword && s.length < 8) return 'At least 8 characters';
+                      if (s.isNotEmpty && s.length < 8) return 'At least 8 characters';
+                      return null;
+                    },
+                  ),
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text(_error!,
+                        style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                  ),
+              ]),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: _busy ? null : _save, child: const Text('Add back')),
+      ],
+    );
+  }
 }
 
 class _EmployeeDialog extends StatefulWidget {

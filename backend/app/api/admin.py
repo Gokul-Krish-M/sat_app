@@ -19,6 +19,7 @@ from app.schemas import (
     DeviceOut,
     DeviceUpdate,
     EmployeeCreate,
+    EmployeeRestore,
     EmployeeUpdate,
     EventOut,
     HistoryOut,
@@ -147,6 +148,45 @@ def remove_employee(
         {AttendanceEvent.selfie_path: "", AttendanceEvent.encoding: None}
     )
     db.commit()
+
+
+@router.post("/employees/{user_id}/restore", response_model=UserOut)
+def restore_employee(
+    user_id: int,
+    body: EmployeeRestore,
+    code: totp.TotpCode = None,
+    sess: Session_ = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Re-hire a removed employee under the same employee number. They keep their
+    attendance history and salary rates. Their face data and phone were deleted at
+    removal, so the admin enrolls the face again, and the first phone they log in on
+    becomes their registered phone."""
+    user = _get_user(db, user_id)
+    if user.active:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{user.name} is not removed")
+    if user.role == Role.ADMIN:
+        totp.enforce(db, sess.user, code)  # an admin again sees and changes all salaries
+    if "mobile" in body.model_fields_set:
+        user.mobile = normalize_mobile(body.mobile)
+    has_phone = user.has_phone or user.role == Role.ADMIN
+    if has_phone and not user.mobile:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Mobile number is required for staff with a phone"
+        )
+    # The number may have been given to someone else after this person was removed.
+    ensure_mobile_free(db, user.mobile, user.id)
+    if body.password:
+        user.password_hash = hash_password(body.password)
+    if has_phone and not user.password_hash:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Set a password for staff with a phone"
+        )
+    user.active = True
+    revoke_tokens(user)  # nothing issued before the removal comes back to life
+    db.commit()
+    db.refresh(user)
+    return user_out(user)
 
 
 @router.post("/employees/{user_id}/enroll", response_model=UserOut)

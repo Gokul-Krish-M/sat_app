@@ -86,6 +86,13 @@ class EmployeeUpdate(BaseModel):
     active: bool | None = None
 
 
+class EmployeeRestore(BaseModel):
+    """Bring back a removed employee. Their old mobile and password are kept unless
+    replaced here (needed when someone else took the number in the meantime)."""
+    mobile: str | None = None
+    password: str | None = Field(default=None, min_length=MIN_PASSWORD_LEN, max_length=128)
+
+
 class DeviceUpdate(BaseModel):
     is_shared: bool
 
