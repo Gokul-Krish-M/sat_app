@@ -265,6 +265,65 @@ def test_finalized_slip_is_frozen_even_when_rates_change(client, payroll):
     assert feb["config"]["daily_wage"] == "1000.000"
 
 
+def _pdf_text(data: bytes) -> str:
+    """Text drawn in a PDF made by fpdf2 (its page streams are zlib-compressed)."""
+    import re
+    import zlib
+    out = []
+    for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, re.S):
+        try:
+            out.append(zlib.decompress(m.group(1)).decode("latin-1"))
+        except zlib.error:
+            out.append(m.group(1).decode("latin-1"))
+    return "\n".join(out)
+
+
+def test_finalized_slip_downloads_as_pdf(client, payroll, monkeypatch):
+    sundar = uid("A. Sundar Raj")
+    jan_month(sundar)
+    url = f"/admin/salary/{sundar}/2026/1/pdf"
+    # Not finalized yet: no download
+    assert client.get(url, headers=payroll).status_code == 409
+    client.put(f"/admin/salary/{sundar}/2026/1", headers=payroll, json={"overrides": {}})
+    assert client.get(url, headers=payroll).status_code == 409  # a draft isn't enough
+    client.post(f"/admin/salary/{sundar}/2026/1/finalize", headers=payroll,
+                json={"overrides": {}})
+    monkeypatch.setattr(get_settings(), "company_name", "SAT Textiles")
+
+    r = client.get(url, headers=payroll)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/pdf"
+    emp_code = client.get(f"/admin/salary/{sundar}/2026/1", headers=payroll).json()["emp_code"]
+    assert f'filename="salary_slip_{emp_code}_January_2026.pdf"' in r.headers["content-disposition"]
+    assert r.content.startswith(b"%PDF")
+    text = _pdf_text(r.content)
+    for expected in ("SAT Textiles", "SALARY SLIP", "January 2026", "A. Sundar Raj", emp_code,
+                     "Finalized", "Rs. 7,431.88", "Seven Thousand Four Hundred Thirty One",
+                     "Rates used on this slip".upper(), "Daily wage", "Rs. 830.00",
+                     "EARNINGS", "Basic", "Total", "ATTENDANCE", "Days worked",
+                     "Daily breakdown".upper(), "05 Jan", "Sunday", "next day",
+                     "Authorised signatory"):
+        assert expected in text, expected
+    # Rates changed after finalizing: the PDF still shows the frozen ones
+    client.put(f"/admin/salary/employees/{sundar}/config", headers=payroll,
+               json={"daily_wage": "1000", "transport": "0", "ot_rate": "200"})
+    text = _pdf_text(client.get(url, headers=payroll).content)
+    assert "Rs. 830.00" in text and "Rs. 7,431.88" in text
+
+    # Employees can't download slips
+    make_employee(client, payroll, "9000000555", "Viewer", enroll_face=False)
+    emp, _ = login(client, "9000000555", PASSWORD, "viewer-phone")
+    assert client.get(url, headers=emp).status_code == 403
+
+
+def test_rupee_format():
+    from app.services.payslip_pdf import rupees
+    assert rupees("7431.88") == "Rs. 7,431.88"
+    assert rupees("1234567") == "Rs. 12,34,567.00"
+    assert rupees("0") == "Rs. 0.00"
+    assert rupees("999.5") == "Rs. 999.50"
+
+
 def test_concurrent_finalize_only_once(client, payroll):
     k = uid("Kalidas")
     codes = []

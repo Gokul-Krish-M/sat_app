@@ -288,6 +288,19 @@ class ApiClient {
           'POST', '/admin/salary/$userId/$year/$month/finalize', {'overrides': overrides},
           totp: totp));
 
+  /// A finalized salary slip as a PDF: (file name, bytes). Drafts give a 409.
+  Future<(String, Uint8List)> salarySlipPdf(int userId, int year, int month) async {
+    final res = await http
+        .get(_uri('/admin/salary/$userId/$year/$month/pdf'), headers: authHeaders)
+        .timeout(const Duration(seconds: 60));
+    _decode(res.statusCode >= 400 ? res : http.Response('', 204));
+    final name = RegExp(r'filename="([^"]+)"')
+            .firstMatch(res.headers['content-disposition'] ?? '')
+            ?.group(1) ??
+        'salary_slip_${userId}_${year}_$month.pdf';
+    return (name, res.bodyBytes);
+  }
+
   Future<List<Holiday>> holidays(int year) async =>
       (await _get('/admin/salary/holidays', {'year': '$year'}) as List)
           .map((h) => Holiday.fromJson(h))

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:attendance_app/api/api_client.dart';
 import 'package:attendance_app/salary/salary_models.dart';
 import 'package:attendance_app/salary/salary_slip_screen.dart';
@@ -78,6 +80,8 @@ void main() {
           await t.scrollUntilVisible(find.text('10 h'), 100,
               scrollable: find.byType(Scrollable).first); // shift in the rates card
           expect(find.text('Finalize'), status == 'draft' ? findsOneWidget : findsNothing);
+          expect(find.text('Download payslip'),
+              status == 'finalized' ? findsOneWidget : findsNothing);
           await t.drag(find.byType(ListView), const Offset(0, -4000));
           await t.pumpAndSettle();
           expect(t.takeException(), isNull);
@@ -85,6 +89,16 @@ void main() {
       }
     }
   }
+
+  testWidgets('download asks the server for that slip\'s PDF', (t) async {
+    final api = PdfApi();
+    await t.pumpWidget(MaterialApp(home: SalarySlipScreen(api: api, employee: emp)));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Download payslip'));
+    await t.pumpAndSettle();
+    final slip = SalarySlip.fromJson(slipJson('finalized'));
+    expect(api.calls, ['${slip.userId}/${slip.year}/${slip.month}']);
+  });
 
   testWidgets('a draft with hand-typed values says so and can be reset', (t) async {
     final api = EditedDraftApi();
@@ -99,6 +113,16 @@ void main() {
         scrollable: find.byType(Scrollable).first);
     expect(find.widgetWithText(TextField, '26'), findsOneWidget);
   });
+}
+
+class PdfApi extends FakeApi {
+  PdfApi() : super('finalized');
+  final calls = <String>[];
+  @override
+  Future<(String, Uint8List)> salarySlipPdf(int userId, int year, int month) async {
+    calls.add('$userId/$year/$month');
+    return ('salary_slip_EMP001_December_2026.pdf', Uint8List.fromList('%PDF-1.4'.codeUnits));
+  }
 }
 
 class EditedDraftApi extends FakeApi {

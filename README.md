@@ -150,6 +150,7 @@ FACE_SAMPLES_DIR=/path/to/samples .venv/bin/python -m pytest tests/test_engine.p
 | `MEDIA_DIR` | `media` | Where photos are stored |
 | `TOTP_GRACE_MINUTES` | `15` | After a Google Authenticator code, salary changes from that phone need no new code for this long (`0` = always ask) |
 | `TOTP_ISSUER` | `SAT Clock-in` | Name shown above the code in Google Authenticator |
+| `COMPANY_NAME` | empty | Company name at the top of downloaded salary slips (PDF) |
 
 All face thresholds are in `app/core/config.py`; tune them with real staff photos.
 
@@ -283,6 +284,14 @@ Never change the ID after the first release: phones and Google Play treat a new 
   1–24 h). A day with at least that many hours is one shift and the rest is overtime; a
   shorter day is paid entirely as overtime. Attendance history splits regular / overtime
   hours at the same length. Changing it needs a Google Authenticator code, like other rates.
+* **Downloading a salary slip (PDF).** Once a slip is finalized, its screen shows
+  **Download payslip** (the phone's "Save as" screen, Downloads by default) and **Share**
+  (WhatsApp, mail, Drive). The PDF holds everything on the slip screen: employee, month,
+  net pay in figures and words, notes, the rates used, the earnings table, the attendance
+  summary and the daily breakdown, plus signature lines. It is built from the frozen,
+  finalized slip, so later rate or attendance changes never alter it. Drafts can't be
+  downloaded. Set `COMPANY_NAME` in `.env` to print the company name at the top. Amounts
+  are written "Rs." (the PDF's built-in fonts have no rupee sign).
 * **Developer options and fake GPS (release builds on Android).** The app won't open while
   Developer options are on, because they're what fake GPS apps need. It shows **Open Developer
   options**, which goes straight to the switch, and continues by itself once they're off.

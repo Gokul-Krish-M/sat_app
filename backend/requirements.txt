@@ -14,6 +14,9 @@ python-multipart==0.0.33
 pydantic-settings==2.16.2
 numpy==2.5.4
 pillow==13.0.0
+# Salary slip PDFs
+fpdf2==2.9.0
+fonttools==4.69.1
 # face_recognition_models still imports pkg_resources, removed in setuptools 81
 setuptools==80.10.2
 # Time-zone database: Windows has none built in (ZoneInfo("Asia/Kolkata") fails without it)

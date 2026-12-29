@@ -5,16 +5,18 @@ them into work_days / monthly_attendance; admin edits live only on the salary sl
 (with an audit trail); a finalized slip freezes its rates and attendance.
 """
 
+import calendar
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import totp
+from app.core.config import get_settings
 from app.core.locks import named_lock
 from app.core.security import Session_, require_admin
 from app.db import get_db
@@ -28,6 +30,7 @@ from app.models import (
     User,
     utcnow,
 )
+from app.services import payslip_pdf
 from app.services import salary as sal
 from app.services.attendance import local_today, to_local
 
@@ -322,6 +325,23 @@ def get_slip(user_id: int, year: int, month: int, db: Session = Depends(get_db))
     if slip and slip.status == "finalized":
         return _finalized_out(db, user, slip)
     return _build(db, user, year, month, None, use_saved_overrides=True)[0]
+
+
+@router.get("/{user_id}/{year}/{month}/pdf", response_class=Response)
+def slip_pdf(user_id: int, year: int, month: int, db: Session = Depends(get_db)):
+    """Download a finalized salary slip as a PDF, with everything the slip screen shows.
+    Drafts can't be downloaded: their figures may still change."""
+    user = _employee(db, user_id)
+    slip = _slip(db, user_id, year, month)
+    if not slip or slip.status != "finalized":
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Finalize the salary slip before downloading it")
+    out = _finalized_out(db, user, slip)
+    data = payslip_pdf.render(out, company_name=get_settings().company_name.strip(),
+                              generated_at=to_local(utcnow()))
+    filename = f"salary_slip_{user.emp_code}_{calendar.month_name[month]}_{year}.pdf"
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.post("/{user_id}/{year}/{month}/calculate", response_model=SlipOut)

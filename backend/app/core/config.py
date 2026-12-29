@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     # Name shown above the code in Google Authenticator (set before admins link it:
     # already linked phones keep the old name until relinked).
     totp_issuer: str = "SAT Clock-in"
+    # Printed at the top of downloaded salary slips (PDF). Empty: no company line.
+    company_name: str = ""
 
     @model_validator(mode="after")
     def _check_secret(self) -> "Settings":

@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../api/api_client.dart';
 import '../auth/two_factor.dart';
@@ -29,7 +33,7 @@ class _SalarySlipScreenState extends State<SalarySlipScreen> {
   SalarySlip? _slip;
   late SalaryConfig _rates = widget.employee.config; // current rates (for editing)
   String? _loadError;
-  bool _loading = true, _busy = false;
+  bool _loading = true, _busy = false, _downloading = false;
 
   final _qty = {for (final k in _qtyLines.keys) k: TextEditingController()};
   final _rate = {for (final k in _qtyLines.keys) k: TextEditingController()};
@@ -197,7 +201,14 @@ class _SalarySlipScreenState extends State<SalarySlipScreen> {
       );
       if (r == null || !mounted) return;
       _fill(r);
-      _snack(finalize ? 'Salary slip finalized' : 'Draft saved');
+      if (finalize) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text('Salary slip finalized'),
+          action: SnackBarAction(label: 'Download', onPressed: () => _download()),
+        ));
+      } else {
+        _snack('Draft saved');
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _serverError = e.message);
     } finally {
@@ -207,6 +218,41 @@ class _SalarySlipScreenState extends State<SalarySlipScreen> {
 
   void _snack(String m) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
+  /// Finalized slips only: the server builds the PDF from the frozen slip, so it shows
+  /// exactly what was finalized. [share] sends it to WhatsApp / mail / Drive instead of
+  /// saving it on the phone.
+  Future<void> _download({bool share = false}) async {
+    final s = _slip;
+    if (s == null || !s.finalized || _downloading) return;
+    setState(() => _downloading = true);
+    try {
+      final (name, bytes) = await _api.salarySlipPdf(s.userId, s.year, s.month);
+      if (share) {
+        final file = File('${(await getTemporaryDirectory()).path}/$name');
+        await file.writeAsBytes(bytes);
+        await SharePlus.instance.share(ShareParams(
+          files: [XFile(file.path, mimeType: 'application/pdf')],
+          subject: 'Salary slip ${s.name} ${DateFormat.yMMMM().format(_month)}',
+        ));
+        return;
+      }
+      // System "Save as" screen (Downloads by default on Android).
+      final saved = await FilePicker.saveFile(
+        fileName: name,
+        bytes: bytes,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Save salary slip',
+      );
+      if (saved != null && mounted) _snack('Saved $name');
+    } on ApiException catch (e) {
+      if (mounted) _snack(e.message);
+    } catch (e) {
+      if (mounted) _snack('Download failed: $e');
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+  }
 
   /// Opens the employee's current rates (not the frozen ones of a finalized slip).
   Future<void> _editRates() async {
@@ -232,8 +278,11 @@ class _SalarySlipScreenState extends State<SalarySlipScreen> {
           Text('${widget.employee.empCode} · Salary slip', style: tt.bodySmall),
         ]),
       ),
-      bottomNavigationBar:
-          s == null || _loading || _loadError != null || s.finalized ? null : _actions(),
+      bottomNavigationBar: s == null || _loading || _loadError != null
+          ? null
+          : s.finalized
+              ? _downloadBar()
+              : _actions(),
       body: Column(children: [
         _monthBar(),
         const Divider(height: 1),
@@ -716,6 +765,39 @@ class _SalarySlipScreenState extends State<SalarySlipScreen> {
                 label: const Text('Finalize'),
                 onPressed: _busy || _hasErrors ? null : () => _save(finalize: true),
               ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// Fixed bar at the bottom of a finalized slip: download (save) or share the PDF.
+  Widget _downloadBar() {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: cs.surfaceContainer,
+      elevation: 3,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          child: Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                icon: _downloading
+                    ? const SizedBox.square(
+                        dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.download, size: 20),
+                label: const Text('Download payslip'),
+                onPressed: _downloading ? null : () => _download(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.share, size: 18),
+              label: const Text('Share'),
+              onPressed: _downloading ? null : () => _download(share: true),
             ),
           ]),
         ),
