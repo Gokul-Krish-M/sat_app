@@ -1,5 +1,6 @@
 """Face rules that need the database: duplicate enrollment, look-alikes, replays."""
 
+import logging
 import statistics
 from dataclasses import dataclass
 
@@ -10,6 +11,8 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.face import engine
 from app.models import AttendanceEvent, FaceEncoding, User
+
+log = logging.getLogger(__name__)
 
 # How many of an employee's latest attempts are checked for replayed selfies.
 RECENT_EVENTS_FOR_REPLAY = 500
@@ -56,12 +59,23 @@ def find_duplicate(db: Session, user_id: int, encodings: list[list[float]]) -> D
     """
     s = get_settings()
     best: Duplicate | None = None
+    nearest: tuple[float, float, int] | None = None  # (median, closest, user id), for the log
     for other_id, known in encodings_by_user(db, exclude_user_id=user_id).items():
         dists = [engine.best_distance(known, e) for e in encodings]
         median, closest = statistics.median(dists), min(dists)
+        if nearest is None or median < nearest[0]:
+            nearest = (median, closest, other_id)
         if median <= s.duplicate_face_tolerance or closest <= s.duplicate_face_hard_tolerance:
             if best is None or median < best.median:
                 best = Duplicate(user=db.get(User, other_id), median=median, closest=closest)
+    if nearest:
+        # Real distances, for checking the thresholds against actual faces.
+        log.info(
+            "enroll user %s: nearest other employee id %s median %.3f closest %.3f "
+            "(duplicate if median <= %.2f or closest <= %.2f) -> %s",
+            user_id, nearest[2], nearest[0], nearest[1], s.duplicate_face_tolerance,
+            s.duplicate_face_hard_tolerance, "DUPLICATE" if best else "ok",
+        )
     return best
 
 

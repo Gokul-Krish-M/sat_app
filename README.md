@@ -56,6 +56,11 @@ yesterday (marked "fake data"; `--clear` removes exactly those events):
 .venv/bin/python -m scripts.fake_attendance EMP001          # or: EMP001 2026-11-01 2026-11-30
 .venv/bin/python -m scripts.fake_attendance EMP001 --clear
 ```
+Face matching check (read-only): for each employee, how close their own clock-ins score
+and how close the nearest *other* employee's face is, with a warning when they get close:
+```bash
+.venv/bin/python -m scripts.face_report
+```
 
 ### 4. Run
 ```bash
@@ -141,7 +146,8 @@ FACE_SAMPLES_DIR=/path/to/samples .venv/bin/python -m pytest tests/test_engine.p
 | `FACE_TOLERANCE` | `0.5` | Max face distance to accept. Lower = stricter. |
 | `FACE_AMBIGUITY_MARGIN` | `0.08` | Reject if another employee's face is nearly as close (look-alikes) |
 | `FACE_REPLAY_DISTANCE` | `0.08` | Closer than this to an enrolled photo / earlier selfie = replayed photo |
-| `DUPLICATE_FACE_TOLERANCE` | `0.6` | Enrollment: median distance at which a face counts as already enrolled |
+| `DUPLICATE_FACE_TOLERANCE` | `0.5` | Enrollment: median distance at which a face counts as already enrolled |
+| `DUPLICATE_FACE_HARD_TOLERANCE` | `0.4` | Enrollment: one photo this close is enough to count as already enrolled |
 | `MIN_SHARPNESS` / `MIN_BRIGHTNESS` | `12` / `40` | Photo quality limits |
 | `FACE_FAIL_LIMIT` | `5` | Rejected attempts per employee in 15 min before a pause |
 | `LOGIN_FAIL_LIMIT_MOBILE` | `5` | Wrong passwords per number in 15 min before a pause |

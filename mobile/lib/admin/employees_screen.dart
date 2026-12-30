@@ -282,6 +282,7 @@ class _RestoreDialogState extends State<_RestoreDialog> {
   final _form = GlobalKey<FormState>();
   late final _mobile = TextEditingController(text: widget.user.mobile);
   final _password = TextEditingController();
+  bool _hidePassword = true;
   bool _busy = false;
   String? _error;
 
@@ -346,9 +347,13 @@ class _RestoreDialogState extends State<_RestoreDialog> {
                 if (_hasPhone)
                   TextFormField(
                     controller: _password,
-                    obscureText: true,
+                    obscureText: _hidePassword,
                     decoration: InputDecoration(
                         labelText: _needsPassword ? 'Password' : 'New password (optional)',
+                        suffixIcon: IconButton(
+                            tooltip: _hidePassword ? 'Show password' : 'Hide password',
+                            icon: Icon(_hidePassword ? Icons.visibility : Icons.visibility_off),
+                            onPressed: () => setState(() => _hidePassword = !_hidePassword)),
                         helperText:
                             _needsPassword ? null : 'Leave empty to keep the old password'),
                     validator: (v) {
@@ -389,6 +394,7 @@ class _EmployeeDialogState extends State<_EmployeeDialog> {
   late final _mobile = TextEditingController(text: widget.existing?.mobile);
   late final _name = TextEditingController(text: widget.existing?.name);
   final _password = TextEditingController();
+  bool _hidePassword = true;
   late bool _hasPhone = widget.existing?.hasPhone ?? true;
   late bool _isAdmin = widget.existing?.isAdmin ?? false;
   bool _busy = false;
@@ -494,9 +500,13 @@ class _EmployeeDialogState extends State<_EmployeeDialog> {
             if (_hasPhone)
               TextFormField(
                 controller: _password,
-                obscureText: true,
+                obscureText: _hidePassword,
                 decoration: InputDecoration(
-                    labelText: needsPassword ? 'Password' : 'New password (optional)'),
+                    labelText: needsPassword ? 'Password' : 'New password (optional)',
+                    suffixIcon: IconButton(
+                        tooltip: _hidePassword ? 'Show password' : 'Hide password',
+                        icon: Icon(_hidePassword ? Icons.visibility : Icons.visibility_off),
+                        onPressed: () => setState(() => _hidePassword = !_hidePassword))),
                 validator: (v) {
                   final s = v ?? '';
                   if (needsPassword && s.length < 8) return 'At least 8 characters';

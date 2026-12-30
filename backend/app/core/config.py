@@ -43,10 +43,14 @@ class Settings(BaseSettings):
     # Enrollment: all photos must be of one person (max pairwise distance).
     enroll_consistency_tolerance: float = 0.6
     # Enrollment: the face is a duplicate of an existing employee when the median distance
-    # of the new photos to that employee is at or below this...
-    duplicate_face_tolerance: float = 0.6
-    # ...or when any single new photo is at least this close.
-    duplicate_face_hard_tolerance: float = 0.45
+    # of the new photos to that employee is at or below this. Kept equal to face_tolerance:
+    # a face further away than that could never clock in as the other employee anyway.
+    # (0.6, dlib's loose "maybe the same person" limit, flagged different people as
+    # duplicates; separate photos of one person measure ~0.2-0.45.)
+    duplicate_face_tolerance: float = 0.5
+    # ...or when any single new photo is at least this close (one photo this close is
+    # the same person even if the other photos are at an odd angle).
+    duplicate_face_hard_tolerance: float = 0.4
 
     # ---- image quality ----
     min_face_px_clock: int = 90

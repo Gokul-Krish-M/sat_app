@@ -371,6 +371,14 @@ def test_lookalike_is_blocked_but_clearly_different_person_is_allowed(client, ad
     assert enroll(client, admin, sib, "Bala").status_code == 200
 
 
+def test_similar_looking_different_person_is_not_a_duplicate(client, admin):
+    """A different person at ~0.55 (similar features, same age/ethnicity) is a new face.
+    The old 0.6 limit refused them; separate photos of one person stay below ~0.45."""
+    make_employee(client, admin, "9000000001", "Asha")
+    other = make_employee(client, admin, None, "Other", has_phone=False, enroll_face=False)
+    assert enroll(client, admin, other, "Asha~0.5").status_code == 200
+
+
 def test_inactive_employee_face_cannot_be_reused(client, admin):
     uid = make_employee(client, admin, "9000000001", "Asha")
     client.patch(f"/admin/employees/{uid}", json={"active": False}, headers=admin)
