@@ -7,10 +7,27 @@ plugins {
 }
 
 // Release signing key: android/key.properties (never commit it or the .jks file).
-// Without it, release builds are signed with the debug key (fine for testing only).
+// Without it, release builds stop: the debug key is different on every computer, so phones
+// would refuse the APK as an update ("package conflicts with an existing package").
+// To test a release build without the key: flutter build apk --release -P allowDebugSigning=true
 val keyProperties = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
+}
+
+val allowDebugSigning = findProperty("allowDebugSigning")?.toString().toBoolean()
+
+gradle.taskGraph.whenReady {
+    val buildsRelease = allTasks.any {
+        it.project == project && Regex("(assemble|package|bundle|sign).*Release(Bundle)?").matches(it.name)
+    }
+    if (buildsRelease && keyProperties.isEmpty && !allowDebugSigning) {
+        throw GradleException(
+            "Release signing key missing: create mobile/android/key.properties " +
+                "(see \"Release signing\" in README.md). For a test-only build that must not be " +
+                "handed out, add: -P allowDebugSigning=true",
+        )
+    }
 }
 
 android {
@@ -24,16 +41,16 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.sat.attendance"
+        // Was com.sat.attendance until 1.0.0. Those APKs were signed with a debug key, so phones
+        // refused properly signed ones ("package conflicts with an existing package").
+        // Never change it again: phones treat a new ID as a different app.
+        applicationId = "com.sriammantech.clockin"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
+        // The number after "+" in pubspec.yaml, the same for every APK type
+        // (force-version-code-ignoring-abi in gradle.properties).
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

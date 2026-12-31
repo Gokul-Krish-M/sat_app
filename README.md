@@ -193,12 +193,21 @@ keyPassword=...
 keyAlias=sat-attendance
 storeFile=/home/you/sat-attendance-release.jks
 ```
-Without this file, release builds are signed with the debug key (testing only).
-Before each new release, raise `version:` in `pubspec.yaml` (`1.0.1+2`: the number after
-`+` must go up).
+Every computer that builds releases needs this same `.jks` file. Without `key.properties`
+release builds stop with an error. For a test build that you won't hand out, add
+`-P allowDebugSigning=true`.
+
+Before each new release, raise `version:` in `pubspec.yaml` (`1.0.2+5001`: the number after
+`+` must go up). It starts at 5000 because older APKs used numbers up to 4001.
+
+**"App not installed" / "package conflicts with an existing package"**: the phone has a copy
+signed with another key. Uninstall it fully, also from any work profile, Secure Folder or
+Dual Apps (Settings → Apps → SAT Clock-in → Uninstall for all users), then install again.
 
 **Icon, name and ID.** The app is called "SAT Clock-in" (`android:label` in
-`AndroidManifest.xml`, `CFBundleDisplayName` on iOS). The app ID is `com.sat.attendance`.
+`AndroidManifest.xml`, `CFBundleDisplayName` on iOS). The Android app ID is
+`com.sriammantech.clockin` (up to 1.0.0 it was `com.sat.attendance`; an old copy can stay
+installed next to the new app and should be uninstalled). The iOS ID is `com.sat.attendance`.
 Never change the ID after the first release: phones and Google Play treat a new ID as a different app. The logo is in `branding/`: `logo_1024.png`, a 512 px Play Store icon, and
 `make_logo.py`, which redraws every Android icon size. To change it, run
 `python make_logo.py out` and copy `out/res/*` to `mobile/android/app/src/main/res/`.
